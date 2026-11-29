@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "0.4.2",
+      "digest": "sha256:03131ed26ce6c1290b2e864cd1dd0d648b7f8db36c82e1dc585846a7425fddee",
+      "channel": "beta",
+      "published_at": "2026-11-29T18:46:24.000Z",
+      "min_db_migration": "20261123080000",
+      "notes": "Release policy: shorter beta period for small fixes, hotfix path for a broken stable. Release from GitHub, also from the phone: release workflow opens the PRs. Update supabase-js, vitest and npm to versions past quarantine. Update tuf-js to 6.0.3 (minimatch advisory).",
+      "revoked": false
+    },
+    {
       "version": "0.4.1",
       "digest": "sha256:271314dc25ce44d9fb42e29dff912c78b1a95d417382f403011f74a3a1bd6386",
       "channel": "beta",
