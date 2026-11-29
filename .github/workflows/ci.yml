@@ -1,19 +1,16 @@
 name: ci
 
 # Pull requests only: main changes only through squash-merged PRs, so a run on
-# main would repeat the checks the PR already passed. workflow_dispatch: the pull
-# requests opened by release.yml / exporter-image.yml (GITHUB_TOKEN) start no
-# pull_request runs, so those workflows start this one on the PR's branch.
+# main would repeat the checks the PR already passed.
 on:
   pull_request:
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 # A new push to a PR cancels the run for its previous commit.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 env:

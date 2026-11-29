@@ -1,0 +1,31 @@
+name: pr-title
+
+# The PR title becomes the commit on main (squash merges) and decides the release (release.yml,
+# .github/scripts/release-level.sh), so it must say what the change is:
+#   <type>[(scope)][!]: <summary>
+#   feat: a new feature (minor release)          fix: / perf: a fix (patch release)
+#   docs: ci: chore: refactor: test: build: revert: no release
+#   "!" after the type or scope, or "BREAKING CHANGE:" in the PR body: a breaking change
+# Runs again when the title is edited. No checkout, no token use.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  title:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          re='^(feat|fix|perf|docs|ci|chore|refactor|test|build|revert)(\([a-z0-9._/-]+\))?!?: [^ ].*'
+          if [[ "$TITLE" =~ $re ]]; then
+            echo "ok: $TITLE"
+          else
+            echo "::error::PR title must start with a type, e.g. 'fix: ...', 'feat(ui): ...' or 'docs: ...' (feat = minor release, fix/perf = patch, '!' = breaking, docs/ci/chore/refactor/test/build/revert = no release). Got: $TITLE"
+            exit 1
+          fi

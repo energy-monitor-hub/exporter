@@ -5,10 +5,10 @@ name: exporter-image
 #                   provenance, report the size, delete old versions (3 at most: :main + the
 #                   2 previous :sha-*)
 #   tag vX.Y.Z:     build, push :vX.Y.Z (kept, never cleaned up), attest build provenance; the
-#                   summary shows the digest, and the release-list job opens the pull request
-#                   adding the entry to releases/releases.json (channel beta). release.yml starts
-#                   this workflow on the tag (workflow_dispatch with --ref vX.Y.Z); a pushed tag
-#                   works the same.
+#                   summary shows the digest, and the release-list job adds the entry to
+#                   releases/releases.json (channel beta) through a pull request it merges itself.
+#                   release.yml starts this workflow on the tag (workflow_dispatch with
+#                   --ref vX.Y.Z); a pushed tag works the same.
 # Provenance: a signed GitHub attestation (Sigstore) that this image digest was built by this
 # workflow from this commit. Check it with
 #   gh attestation verify oci://ghcr.io/<owner>/<repo>@<digest> --repo <owner>/<repo>
@@ -144,22 +144,22 @@ jobs:
           delete-partial-images: true
           validate: true
 
-  # The releases/releases.json entry for a release tag, as a pull request to main (channel beta).
-  # A separate job: only it can write to the repository, the build job cannot.
+  # The releases/releases.json entry for a release tag (channel beta), through a pull request to
+  # main that it merges itself. A separate job: only it can write to the repository, the build
+  # job cannot.
   release-list:
     needs: image
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: write # push the branch
-      pull-requests: write
-      actions: write # start ci.yml on it
+      pull-requests: write # open and merge it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0 # tags and history for the notes
-      - name: Open the pull request
+      - name: Add and merge
         env:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ needs.image.outputs.digest }}
@@ -179,9 +179,5 @@ jobs:
             '.releases |= [{version: $v, digest: $d, channel: "beta", published_at: $at, min_db_migration: $m, notes: $n, revoked: false}] + .' \
             "$f" > "$RUNNER_TEMP/r.json"
           mv "$RUNNER_TEMP/r.json" "$f"
-          {
-            echo "Adds \`$GITHUB_REF_NAME\` (\`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\`, built with build provenance by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)) to the release list, channel beta. Edit \`notes\` here if needed (what users see in the update banner, at most 500 characters)."
-            echo
-            echo "After the merge the dashboard's submodule bump publishes the signed list; \`release.yml\` proposes stable after the 7-day quarantine."
-          } > "$RUNNER_TEMP/body.md"
-          .github/scripts/open-pr.sh "release-list/$GITHUB_REF_NAME" "Release list: $GITHUB_REF_NAME (beta)" "$RUNNER_TEMP/body.md"
+          echo "Adds \`$GITHUB_REF_NAME\` (\`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\`, built with build provenance by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)) to the release list, channel beta. The dashboard publishes it after its submodule bump; \`release.yml\` makes it stable after the beta period." > "$RUNNER_TEMP/body.md"
+          .github/scripts/open-pr.sh "release-list/$GITHUB_REF_NAME" "chore(release-list): $GITHUB_REF_NAME beta" "$RUNNER_TEMP/body.md" >/dev/null
