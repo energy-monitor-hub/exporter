@@ -81,48 +81,56 @@ executable is updated by installing the new file from the release ([NATIVE.md](N
 
 ## Releasing (maintainer)
 
-Automated by `.github/workflows/release.yml` and `exporter-image.yml`; every step is a button or a
-merge, so it works from GitHub mobile. The workflows commit as `github-actions[bot]` and open
-the pull requests themselves (repository setting "Allow GitHub Actions to create and approve pull
-requests"); `ci.yml` runs on them.
+Fully automatic: merging a pull request is the only step (`.github/workflows/release.yml`,
+`exporter-image.yml`). The **PR title** says what the change is (`pr-title.yml` checks it; squash
+merges make it the commit on `main`):
 
-1. **Actions → release → Run workflow** on `main`, pick `patch`, `minor` or `major`. It raises the
-   version in `package.json` and the lockfile and opens the pull request "Release vX.Y.Z: version
-   bump" with the titles of the PRs merged since the previous tag.
-2. **Merge it.** The merge (a push to `main` that changes the version, with no such tag yet)
-   creates the tag `vX.Y.Z` and its GitHub release, then starts `exporter-image.yml` and
-   `exporter-binaries.yml` on the tag. The image workflow checks the tag against `package.json`,
-   builds amd64 + arm64 with **SLSA build provenance**, pushes `exporter:vX.Y.Z` (release tags are
-   never cleaned up) and prints the digest in its summary; the binaries are attested and attached
-   to the release. (A tag created with `GITHUB_TOKEN` starts no workflows, so `release.yml` starts
-   them with `workflow_dispatch` on the tag: the provenance names `exporter-image.yml` at
-   `refs/tags/vX.Y.Z`, which the updater requires.)
-3. **Merge "Release list: vX.Y.Z (beta)"**, opened by the image run: the `releases/releases.json`
-   entry with the digest, `"channel": "beta"` and notes from the PR titles (edit `notes` in the PR
-   if needed, at most 500 characters). The dashboard then bumps its submodule and its web deploy
-   signs and publishes the list.
-4. **Beta period**: once the newest release has been beta for 7 days without problem reports, the
-   daily run of `release.yml` opens "Release list: vX.Y.Z (stable)"; merge it. Only then do stable
-   exporters (and auto mode) see it. To wait longer, close it and delete its branch: it is proposed
-   again the next day. This is a test period for the project's own code on beta installs, not the
-   npm quarantine: dependencies already pass their 7 days before they are installed
-   (`min-release-age`), so a release never waits for them. Shorter for small fixes (a pull request
-   changing `"channel"` by hand):
+| Title | Release |
+|---|---|
+| `feat: …` / `feat(scope): …` | minor (0.4.2 → 0.5.0) |
+| `fix: …`, `perf: …` | patch (0.4.2 → 0.4.3) |
+| `feat!: …` (any type with `!`), or `BREAKING CHANGE:` in the PR body | major (minor while the version is 0.x) |
+| `docs:`, `ci:`, `chore:`, `refactor:`, `test:`, `build:`, `revert:` | none |
+
+After a merge that calls for a release, `release.yml`:
+
+1. raises the version in `package.json` and the lockfile through the PR "chore(release): vX.Y.Z",
+   which it merges itself (main takes changes only through pull requests);
+2. creates the tag `vX.Y.Z` and its GitHub release (notes = titles of the PRs since the previous
+   tag), then starts `exporter-image.yml` and `exporter-binaries.yml` on the tag. The image
+   workflow checks the tag against `package.json`, builds amd64 + arm64 with **SLSA build
+   provenance**, pushes `exporter:vX.Y.Z` (release tags are never cleaned up); the binaries are
+   attested and attached to the release. (A tag created with `GITHUB_TOKEN` starts no workflows,
+   so `release.yml` starts them with `workflow_dispatch` on the tag: the provenance names
+   `exporter-image.yml` at `refs/tags/vX.Y.Z`, which the updater requires.)
+3. The image run adds the `releases/releases.json` entry (digest, `"channel": "beta"`, notes from
+   the PR titles without their type) through "chore(release-list): vX.Y.Z beta", merged the same
+   way. The dashboard publishes the signed list after its submodule bump (its `bump-exporter.yml`:
+   Run workflow, or once a day).
+4. **Beta period**: a daily run of `release.yml` makes the newest release `stable` once it has been
+   beta for 7 days and is not revoked ("chore(release-list): vX.Y.Z stable"). Only then do stable
+   exporters (and auto mode) see it. This is a test period for the project's own code on beta
+   installs, not the npm quarantine: dependencies already pass their 7 days before they are
+   installed (`min-release-age`), so a release never waits for them. Shorter by hand (a PR changing
+   `"channel"`):
    - a **bug fix or small change** with no new dependencies: `stable` after 1–2 days on beta
      without problem reports;
    - a **hotfix for a broken `stable` release**: revoke the broken one and mark the fix `stable`
      at once (auto mode installs only `stable`, so otherwise auto-updating exporters stay on the
      revoked version until the fix gets there).
-   A release that adds or updates dependencies, or changes the updater, the release check or
-   what leaves the machine, keeps the full 7 days.
-5. Kill switch: `"revoked": true` on a bad release (a pull request by hand). Exporters running it
-   show a red banner and are never offered it (no button, no auto mode, and the updater refuses
-   it); the button offers the newest non-revoked release instead. A bad **beta** never reached
-   stable exporters: revoke it and ship the fix as a new beta with its own beta period.
+5. Kill switch: `"revoked": true` on a bad release (a PR by hand; it also stops the automatic
+   `stable`). Exporters running it show a red banner and are never offered it (no button, no auto
+   mode, and the updater refuses it); the button offers the newest non-revoked release instead. A
+   bad **beta** never reached stable exporters: revoke it and ship the fix as a new beta with its
+   own beta period.
 
-By hand (the same result): a PR with `npm version X.Y.Z --no-git-tag-version`, then tag the merge
-commit `vX.Y.Z` and push the tag. To redo a wrong tag, delete the **tag** too, not only the
-release: a release published again on an existing tag reuses it and builds nothing.
+The bot commits as `github-actions[bot]`. Its pull requests are merged with `GITHUB_TOKEN`, which
+starts no workflows, so they never start a release again. Needs the repository setting "Allow GitHub
+Actions to create and approve pull requests". **Run workflow** on `release` does the same by hand:
+`auto` (the level of the commits since the previous tag) or a chosen level, e.g. to release changes
+merged as `chore`. Tagging by hand still works: a PR with `npm version X.Y.Z --no-git-tag-version`,
+then tag the merge commit and push the tag. To redo a wrong tag, delete the **tag** too, not only
+the release: a release published again on an existing tag reuses it and builds nothing.
 
 `min_db_migration` is the newest migration the release needs on the server. Apply migrations
 before marking a release stable.
