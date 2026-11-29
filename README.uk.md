@@ -49,7 +49,7 @@ make record ARGS="--minutes 20"   # або зупиниться сам
 
 ## Без Docker
 
-Потрібен npm ≥ 11.10 (Node 22 іде з npm 10, який ігнорує карантин): `npm install -g npm@11.21.2`.
+Потрібен npm ≥ 11.10 (Node 22 іде з npm 10, який ігнорує карантин): `npm install -g npm@11.21.3`.
 
 ```bash
 npm ci
