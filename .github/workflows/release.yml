@@ -1,0 +1,153 @@
+name: release
+
+# Releases without a laptop (works from GitHub mobile). docs/UPDATES.md, "Releasing".
+#   Run workflow, pick patch / minor / major (prepare):
+#     raises the version in package.json + lockfile on the branch release/vX.Y.Z and opens the
+#     pull request "Release vX.Y.Z: version bump" (ci runs on it).
+#   Merge that pull request (tag): a push to main that changes the version, with no such tag yet,
+#     creates the tag vX.Y.Z and its GitHub release (notes = titles of the PRs merged since the
+#     previous tag), then starts exporter-image.yml and exporter-binaries.yml on that tag.
+#     A tag created with GITHUB_TOKEN starts no workflows, a workflow_dispatch does. It is not a
+#     workflow_call on purpose: the image must be built by exporter-image.yml at
+#     refs/tags/vX.Y.Z, which the updater checks in the build provenance (src/updater/attest.ts).
+#     exporter-image.yml then opens the pull request adding the releases/releases.json entry (beta).
+#   Daily (promote): when the newest release is beta, not revoked and 7 days old (the quarantine),
+#     opens the pull request moving it to stable. Close the PR and delete its branch to wait longer:
+#     it is proposed again the next day.
+# Commits are made by github-actions[bot]. Needs the repository setting "Allow GitHub Actions to
+# create and approve pull requests" (the dashboard's infra/release-bots.tf sets it).
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to raise (X.Y.Z = major.minor.patch)
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+  push:
+    branches: [main]
+    paths: ['package.json']
+  schedule:
+    - cron: '17 6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # npm-pin: npm
+  NPM_VERSION: 11.21.3
+
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # push the release branch
+      pull-requests: write
+      actions: write # start ci.yml on it
+    steps:
+      - if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::run it on main"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags and history for the PR description
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.5
+      - run: npm install -g "npm@${NPM_VERSION}"
+      - name: Bump and open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          # Only the version fields of package.json and package-lock.json change; nothing is installed.
+          tag="$(npm version "$BUMP" --no-git-tag-version --ignore-scripts)"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::tag $tag already exists"
+            exit 1
+          fi
+          {
+            echo "Raises the version to \`${tag#v}\` ($BUMP). Merging this creates the tag \`$tag\`, its GitHub release, the image and the binaries (\`release.yml\`); the image run then opens the pull request with the \`releases/releases.json\` entry."
+            echo
+            echo "Changes since the previous release:"
+            echo
+            .github/scripts/release-notes.sh HEAD | sed 's/^/- /'
+          } > "$RUNNER_TEMP/body.md"
+          .github/scripts/open-pr.sh "release/$tag" "Release $tag: version bump" "$RUNNER_TEMP/body.md"
+
+  tag:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the tag and the release
+      actions: write # start the image and binaries workflows on the tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tag, release and build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          version="$(jq -r .version package.json)"
+          before="$(git show "$BEFORE:package.json" 2>/dev/null | jq -r .version || true)"
+          tag="v$version"
+          if [ "$version" = "$before" ]; then
+            echo "Version unchanged ($version): nothing to release." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::notice::tag $tag already exists: nothing to do"
+            exit 0
+          fi
+          {
+            echo "## Changes"
+            echo
+            .github/scripts/release-notes.sh HEAD | sed 's/^/- /'
+            echo
+            echo "Image: \`ghcr.io/$GITHUB_REPOSITORY:$tag\` with build provenance (digest in the exporter-image run and in \`releases/releases.json\`). Binaries are attached below. See docs/UPDATES.md and docs/NATIVE.md."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          gh workflow run exporter-image.yml --ref "$tag"
+          gh workflow run exporter-binaries.yml --ref "$tag"
+          echo "Released $tag on $GITHUB_SHA; started exporter-image and exporter-binaries on the tag." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Propose stable after the quarantine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=releases/releases.json
+          cutoff="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+          # The newest release only: older betas it replaced stay beta.
+          v="$(jq -r --arg c "$cutoff" '.releases | max_by(.published_at) | select(.channel == "beta" and (.revoked | not) and .published_at <= $c) | .version' "$f")"
+          if [ -z "$v" ]; then
+            echo "Nothing to promote." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "refs/heads/release-list/v$v-stable" >/dev/null; then
+            echo "Pull request for v$v stable already open (or its branch kept)." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq --arg v "$v" '.releases |= map(if .version == $v then .channel = "stable" else . end)' "$f" > "$RUNNER_TEMP/r.json"
+          mv "$RUNNER_TEMP/r.json" "$f"
+          echo "v$v has been beta for 7 days (the quarantine, docs/UPDATES.md). Merge when there are no problem reports and the migrations it needs (\`min_db_migration\`) are applied; stable exporters are offered it after the dashboard publishes the list (its submodule bump)." > "$RUNNER_TEMP/body.md"
+          .github/scripts/open-pr.sh "release-list/v$v-stable" "Release list: v$v (stable)" "$RUNNER_TEMP/body.md"
