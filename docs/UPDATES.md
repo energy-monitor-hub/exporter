@@ -81,20 +81,36 @@ executable is updated by installing the new file from the release ([NATIVE.md](N
 
 ## Releasing (maintainer)
 
-1. Bump `version` in `package.json` (and the lockfile: `npm version X.Y.Z --no-git-tag-version`),
-   merge to `main`. Do this first: a tag on a commit with another version fails the image build.
-2. Tag the merge commit `vX.Y.Z` and push the tag (or create the GitHub release with a new tag on
-   `main`). To redo a wrong tag, delete the **tag** too, not only the release: a release published
-   again on an existing tag reuses it and builds nothing. `exporter-image.yml` checks the tag against
-   `package.json`, builds amd64 + arm64 with **SLSA build provenance**, pushes
-   `exporter:vX.Y.Z` (release tags are never cleaned up) and prints the digest and a ready
-   `releases.json` entry in the run summary.
-3. Add the entry to `releases/releases.json` with `"channel": "beta"` (pull request). The web
-   deploy signs and publishes it with the dashboard.
-4. **Quarantine**: after 7 days without problem reports, change it to `"stable"` (the same 7 days as
-   the npm rule in `CLAUDE.md`). Only then do stable exporters see it.
-5. Kill switch: `"revoked": true` on a bad release. Exporters running it show a red banner and are
-   never offered it.
+Automated by `.github/workflows/release.yml` and `exporter-image.yml`; every step is a button or a
+merge, so it works from GitHub mobile. The workflows commit as `github-actions[bot]` and open
+the pull requests themselves (repository setting "Allow GitHub Actions to create and approve pull
+requests"); `ci.yml` runs on them.
+
+1. **Actions → release → Run workflow** on `main`, pick `patch`, `minor` or `major`. It raises the
+   version in `package.json` and the lockfile and opens the pull request "Release vX.Y.Z: version
+   bump" with the titles of the PRs merged since the previous tag.
+2. **Merge it.** The merge (a push to `main` that changes the version, with no such tag yet)
+   creates the tag `vX.Y.Z` and its GitHub release, then starts `exporter-image.yml` and
+   `exporter-binaries.yml` on the tag. The image workflow checks the tag against `package.json`,
+   builds amd64 + arm64 with **SLSA build provenance**, pushes `exporter:vX.Y.Z` (release tags are
+   never cleaned up) and prints the digest in its summary; the binaries are attested and attached
+   to the release. (A tag created with `GITHUB_TOKEN` starts no workflows, so `release.yml` starts
+   them with `workflow_dispatch` on the tag: the provenance names `exporter-image.yml` at
+   `refs/tags/vX.Y.Z`, which the updater requires.)
+3. **Merge "Release list: vX.Y.Z (beta)"**, opened by the image run: the `releases/releases.json`
+   entry with the digest, `"channel": "beta"` and notes from the PR titles (edit `notes` in the PR
+   if needed, at most 500 characters). The dashboard then bumps its submodule and its web deploy
+   signs and publishes the list.
+4. **Quarantine**: once the newest release has been beta for 7 days (the same 7 days as the npm
+   rule in `CLAUDE.md`), the daily run of `release.yml` opens "Release list: vX.Y.Z (stable)".
+   Merge it when there are no problem reports; only then do stable exporters see it. To wait
+   longer, close it and delete its branch: it is proposed again the next day.
+5. Kill switch: `"revoked": true` on a bad release (a pull request by hand). Exporters running it
+   show a red banner and are never offered it.
+
+By hand (the same result): a PR with `npm version X.Y.Z --no-git-tag-version`, then tag the merge
+commit `vX.Y.Z` and push the tag. To redo a wrong tag, delete the **tag** too, not only the
+release: a release published again on an existing tag reuses it and builds nothing.
 
 `min_db_migration` is the newest migration the release needs on the server. Apply migrations
 before marking a release stable.
