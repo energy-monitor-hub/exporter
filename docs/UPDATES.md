@@ -101,12 +101,24 @@ requests"); `ci.yml` runs on them.
    entry with the digest, `"channel": "beta"` and notes from the PR titles (edit `notes` in the PR
    if needed, at most 500 characters). The dashboard then bumps its submodule and its web deploy
    signs and publishes the list.
-4. **Quarantine**: once the newest release has been beta for 7 days (the same 7 days as the npm
-   rule in `CLAUDE.md`), the daily run of `release.yml` opens "Release list: vX.Y.Z (stable)".
-   Merge it when there are no problem reports; only then do stable exporters see it. To wait
-   longer, close it and delete its branch: it is proposed again the next day.
+4. **Beta period**: once the newest release has been beta for 7 days without problem reports, the
+   daily run of `release.yml` opens "Release list: vX.Y.Z (stable)"; merge it. Only then do stable
+   exporters (and auto mode) see it. To wait longer, close it and delete its branch: it is proposed
+   again the next day. This is a test period for the project's own code on beta installs, not the
+   npm quarantine: dependencies already pass their 7 days before they are installed
+   (`min-release-age`), so a release never waits for them. Shorter for small fixes (a pull request
+   changing `"channel"` by hand):
+   - a **bug fix or small change** with no new dependencies: `stable` after 1–2 days on beta
+     without problem reports;
+   - a **hotfix for a broken `stable` release**: revoke the broken one and mark the fix `stable`
+     at once (auto mode installs only `stable`, so otherwise auto-updating exporters stay on the
+     revoked version until the fix gets there).
+   A release that adds or updates dependencies, or changes the updater, the release check or
+   what leaves the machine, keeps the full 7 days.
 5. Kill switch: `"revoked": true` on a bad release (a pull request by hand). Exporters running it
-   show a red banner and are never offered it.
+   show a red banner and are never offered it (no button, no auto mode, and the updater refuses
+   it); the button offers the newest non-revoked release instead. A bad **beta** never reached
+   stable exporters: revoke it and ship the fix as a new beta with its own beta period.
 
 By hand (the same result): a PR with `npm version X.Y.Z --no-git-tag-version`, then tag the merge
 commit `vX.Y.Z` and push the tag. To redo a wrong tag, delete the **tag** too, not only the
