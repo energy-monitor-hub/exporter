@@ -6,6 +6,7 @@
  *   npm run packs -- index <out dir> [stable|beta]   copy packs, write index.json, sign it (CI)
  *   npm run packs -- releases <out dir> <image>      sign releases/releases.json for exporters (CI, #44)
  *   npm run packs -- release-check                 releases/releases.json is valid; deploy/ pins its newest stable release
+ *   npm run packs -- verify-signed <dir> <image>   check <dir>/decoders and <dir>/releases as an exporter would (CI, before publishing)
  *   npm run packs -- keygen                        new Ed25519 key pair (once, by the operator)
  *
  * Signing reads the private key from DECODER_SIGNING_KEY (PKCS#8 PEM, or its base64 DER).
@@ -19,7 +20,7 @@ import { protoDescriptor } from './descriptor.js';
 import { DEFAULT_IMAGE_SOURCE } from '../destinations.js';
 import { compareVersions, releaseListSchema, releaseManifestSchema } from '../update/schema.js';
 import { packFiles as listPacks, signIndex, signingKey, signReleases } from './sign.js';
-import { parsePack } from './verify.js';
+import { parsePack, publicKeys, verifyIndex, verifyPack, verifySignature } from './verify.js';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 const DECODERS = join(ROOT, 'decoders');
@@ -87,6 +88,23 @@ function releaseCheck(): void {
   console.log(`ok releases/releases.json (${list.releases.length} release(s)); deploy/ pins ${[...pins][0] ?? ''}`);
 }
 
+/**
+ * The signed files as exporters will check them: signatures against the compiled-in keys (plus
+ * DECODER_PUBLIC_KEYS), schemas, pack hashes, and that the release list names `image`. Runs where
+ * the key is not, before the files are published.
+ */
+function verifySigned(dir: string, image: string): void {
+  const keys = publicKeys((process.env.DECODER_PUBLIC_KEYS ?? '').split(',').map((k) => k.trim()).filter(Boolean));
+  const read = (f: string) => readFileSync(join(dir, f));
+  const index = verifyIndex(read('decoders/index.json'), read('decoders/index.json.sig').toString('utf8'), keys);
+  for (const e of index.packs) verifyPack(read(`decoders/${e.file}`), e);
+  const body = read('releases/releases.json');
+  verifySignature(body, read('releases/releases.json.sig').toString('utf8'), keys, 'release list');
+  const m = releaseManifestSchema.parse(JSON.parse(body.toString('utf8')));
+  if (m.image !== image.toLowerCase()) throw new Error(`the release list is for ${m.image}, not ${image}`);
+  console.log(`ok signed index (${index.packs.length} pack(s)) and release list (${m.releases.length} release(s), ${m.image})`);
+}
+
 function keygen(): void {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   console.log('Public key (add to TRUSTED_KEYS in src/packs/verify.ts, or DECODER_PUBLIC_KEYS):');
@@ -102,9 +120,10 @@ try {
   else if (cmd === 'index' && args[0]) buildIndex(args[0], args[1] === 'beta' ? 'beta' : 'stable');
   else if (cmd === 'releases' && args[0] && args[1]) buildReleases(args[0], args[1]);
   else if (cmd === 'release-check') releaseCheck();
+  else if (cmd === 'verify-signed' && args[0] && args[1]) verifySigned(args[0], args[1]);
   else if (cmd === 'keygen') keygen();
   else {
-    console.error('usage: npm run packs -- check | proto <pack.json> <file.proto> | index <out dir> [stable|beta] | releases <out dir> <image> | release-check | keygen');
+    console.error('usage: npm run packs -- check | proto <pack.json> <file.proto> | index <out dir> [stable|beta] | releases <out dir> <image> | release-check | verify-signed <dir> <image> | keygen');
     process.exitCode = 2;
   }
 } catch (err) {

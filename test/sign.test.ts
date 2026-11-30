@@ -52,6 +52,22 @@ describe('signer (src/packs/sign.ts)', () => {
     await expect(fetchReleaseManifest({ ...o, image: 'ghcr.io/other/exporter' })).rejects.toThrow(/not ghcr.io\/other\/exporter/);
   });
 
+  it('verify-signed accepts what the signer wrote with a trusted key, and nothing else', () => {
+    const out = mkdtempSync(join(tmpdir(), 'sign-verify-'));
+    runSigner(['index', join(out, 'decoders')], der);
+    runSigner(['releases', join(out, 'releases'), IMAGE], der);
+    const pub = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+    const cli = (image: string, keys: string) =>
+      execFileSync(process.execPath, [join(ROOT, 'node_modules/tsx/dist/cli.mjs'), join(ROOT, 'src/packs/cli.ts'), 'verify-signed', out, image], {
+        env: { PATH: process.env.PATH ?? '', DECODER_PUBLIC_KEYS: keys },
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
+    expect(cli(IMAGE, pub)).toMatch(/ok signed index/);
+    expect(() => cli('ghcr.io/other/exporter', pub)).toThrow(/not ghcr.io\/other\/exporter/);
+    expect(() => cli(IMAGE, '')).toThrow(/signature does not match/);
+  });
+
   it('refuses without a key, and content the schemas would refuse', () => {
     expect(() => runSigner(['index', mkdtempSync(join(tmpdir(), 'sign-'))], '')).toThrow();
     expect(() => buildReleases(join(ROOT, 'package.json'), IMAGE, new Date())).toThrow(/not a release list/);
