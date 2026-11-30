@@ -159,10 +159,13 @@ starts no workflows, so they never start a release again. Needs the repository s
 Actions to create and approve pull requests". **Run workflow** on `release` does the same by hand:
 `auto` (the level of the commits since the previous tag) or a chosen level, e.g. to release changes
 merged as `chore`. Release tags are protected by a ruleset (the dashboard's
-`infra/exporter-repo.tf`): only GitHub Actions may create a `v*` tag, and nobody may move or delete
-one, so a stolen push credential cannot cut a release. To redo a wrong tag, an admin lifts that
-rule there first and deletes the **tag** too, not only the release: a release published again on
-an existing tag reuses it and builds nothing.
+`infra/exporter-repo.tf`): nobody may move or delete a `v*` tag. GitHub does not let a repository
+ruleset reserve tag *creation* for GitHub Actions, so `exporter-image.yml` and
+`exporter-binaries.yml` build a release only from a commit on `main` (which takes changes only
+through pull requests): a tag pushed onto any other commit builds nothing and so never reaches the
+release list. To redo a wrong tag, an admin lifts the ruleset there first and deletes the **tag**
+too, not only the release: a release published again on an existing tag reuses it and builds
+nothing.
 
 `min_db_migration` is the newest migration the release needs on the server. Apply migrations
 before marking a release stable.
