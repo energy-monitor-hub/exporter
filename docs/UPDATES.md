@@ -27,7 +27,9 @@ clone) the status page has an **Update to vX.Y.Z** button. Nothing to edit, noth
      it (only a non-revoked version on your channel, newer than the running one);
   2. checks the image's **GitHub build provenance** for that digest (a Sigstore bundle from the
      GitHub attestations API): built by this repository's `exporter-image.yml` from the `vX.Y.Z`
-     tag;
+     tag. The repository is the exporter's own setting, not something the list says, and the
+     signing certificate must carry this repository's and its owner's **GitHub ids**, so a
+     repository re-created or re-registered under the same name does not pass;
   3. pulls `ghcr.io/<owner>/<repo>@sha256:<digest>` and checks the pulled image is that digest;
   4. recreates the exporter container with it, keeping its volume, port, settings and compose
      labels;
@@ -51,9 +53,11 @@ your credentials, a web page) never gets it. The updater has it and is kept mini
 - no published port: it answers only on the compose network, and only to the exporter container's
   address; its API is `GET /status`, `POST /update {version}`, `POST /auto {enabled}`;
 - it starts only digests from a list signed with a trusted key, with matching build provenance;
-  the exporter cannot name an image;
-- it does not get `.env`: the release URL, channel and extra keys are read from the exporter
-  container's settings (which the exporter process cannot change);
+  the exporter cannot name an image, and the list cannot name another registry or repository
+  either: a list for another image is refused (by the exporter's update check too), so even a
+  leaked signing key cannot point exporters at an image this repository did not build;
+- it does not get `.env`: the release URL, channel, extra keys and the trusted image are read
+  from the exporter container's settings (which the exporter process cannot change);
 - read-only file system, no Linux capabilities, `no-new-privileges`;
 - it contacts the release list URL, `api.github.com` (attestations) and the Sigstore TUF mirror
   (`tuf-repo-cdn.sigstore.dev`, the trust root; the copy shipped in the image is used when it is
@@ -67,10 +71,29 @@ for rootless Docker or Podman.
 The updater updates the exporter, not itself: it changes rarely, and `docker compose pull &&
 docker compose up -d` refreshes it with the exporter.
 
+### What a new install starts
+
+`deploy/compose.yaml` and `deploy/docker-compose.yml` start the newest **stable** release, pinned
+by digest (`ghcr.io/<owner>/<repo>:vX.Y.Z@sha256:<digest>`; while no release is stable yet, a
+beta one). `release.yml` moves the pin when it makes a release stable, and `npm run packs --
+release-check` (CI, and the dashboard's deploy) fails unless the pin is that release and it is
+not revoked. The `:main` tag (every merge, before any beta period) is never the default; use it
+only to try unreleased code: `ECOFLOW_EXPORTER_IMAGE=ghcr.io/<owner>/<repo>:main`.
+
+A fork sets, in `.env` next to the compose file: `ECOFLOW_EXPORTER_IMAGE` (its release, by
+digest) and `ECOFLOW_IMAGE_REPO=ghcr.io/<you>/<repo>` (or `EXPORTER_IMAGE_REPO`), the only image
+its updater and update check accept; `EXPORTER_REPOSITORY_ID` and `EXPORTER_OWNER_ID` (numbers
+from `gh api repos/<you>/<repo> --jq '.id, .owner.id'`) pin its repository like the project's.
+
+The project's ids are compiled in (`DEFAULT_IMAGE_SOURCE` in `src/destinations.ts`). **Re-creating
+the repository changes its id**: exporters then refuse its new releases until they run an image
+with the new id (update by hand once: `ECOFLOW_EXPORTER_IMAGE=...@sha256:<digest>`, or set
+`EXPORTER_REPOSITORY_ID`).
+
 ### By hand (no updater, `docker run`, a single binary)
 
 ```bash
-make exporter-update                                   # the :main tag (in a clone)
+make exporter-update                                   # the pinned stable release (in a clone)
 # or pin the exact release from the banner (deploy/.env or the shell):
 ECOFLOW_EXPORTER_IMAGE=ghcr.io/<owner>/<repo>@sha256:<digest> make exporter-update
 ```
@@ -106,10 +129,13 @@ After a merge that calls for a release, `release.yml`:
 3. The image run adds the `releases/releases.json` entry (digest, `"channel": "beta"`, notes from
    the PR titles without their type) through "chore(release-list): vX.Y.Z beta", merged the same
    way. The dashboard publishes the signed list after its submodule bump (its `bump-exporter.yml`:
-   Run workflow, or once a day).
+   Run workflow, or once a day). It signs in a job of its own that installs nothing
+   (`node src/packs/sign.ts`, [DECODER_PACKS.md](DECODER_PACKS.md)), so no dependency's code
+   can reach the key.
 4. **Beta period**: a daily run of `release.yml` makes the newest release `stable` once it has been
-   beta for 7 days and is not revoked ("chore(release-list): vX.Y.Z stable"). Only then do stable
-   exporters (and auto mode) see it. This is a test period for the project's own code on beta
+   beta for 7 days and is not revoked ("chore(release-list): vX.Y.Z stable"), and moves the
+   compose files' pin to it. Only then do stable exporters (and auto mode) see it, and new
+   installs start it. This is a test period for the project's own code on beta
    installs, not the npm quarantine: dependencies already pass their 7 days before they are
    installed (`min-release-age`), so a release never waits for them. Shorter by hand (a PR changing
    `"channel"`):
@@ -118,8 +144,12 @@ After a merge that calls for a release, `release.yml`:
    - a **hotfix for a broken `stable` release**: revoke the broken one and mark the fix `stable`
      at once (auto mode installs only `stable`, so otherwise auto-updating exporters stay on the
      revoked version until the fix gets there).
+
+   Such a PR also moves the compose files' pin to the newest stable release (`npm run packs --
+   release-check` names it).
 5. Kill switch: `"revoked": true` on a bad release (a PR by hand; it also stops the automatic
-   `stable`). Exporters running it show a red banner and are never offered it (no button, no auto
+   `stable`; if the compose files pin it, the same PR moves the pin to the previous good stable
+   release, which `release-check` enforces). Exporters running it show a red banner and are never offered it (no button, no auto
    mode, and the updater refuses it); the button offers the newest non-revoked release instead. A
    bad **beta** never reached stable exporters: revoke it and ship the fix as a new beta with its
    own beta period.
@@ -128,9 +158,11 @@ The bot commits as `github-actions[bot]`. Its pull requests are merged with `GIT
 starts no workflows, so they never start a release again. Needs the repository setting "Allow GitHub
 Actions to create and approve pull requests". **Run workflow** on `release` does the same by hand:
 `auto` (the level of the commits since the previous tag) or a chosen level, e.g. to release changes
-merged as `chore`. Tagging by hand still works: a PR with `npm version X.Y.Z --no-git-tag-version`,
-then tag the merge commit and push the tag. To redo a wrong tag, delete the **tag** too, not only
-the release: a release published again on an existing tag reuses it and builds nothing.
+merged as `chore`. Release tags are protected by a ruleset (the dashboard's
+`infra/exporter-repo.tf`): only GitHub Actions may create a `v*` tag, and nobody may move or delete
+one, so a stolen push credential cannot cut a release. To redo a wrong tag, an admin lifts that
+rule there first and deletes the **tag** too, not only the release: a release published again on
+an existing tag reuses it and builds nothing.
 
 `min_db_migration` is the newest migration the release needs on the server. Apply migrations
 before marking a release stable.

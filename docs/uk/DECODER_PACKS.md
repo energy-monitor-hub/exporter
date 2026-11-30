@@ -51,7 +51,11 @@ npm run packs -- proto decoders/ecoflow/delta3maxplus.json src/proto/delta3maxpl
 
 CI (`.github/workflows/deploy-web.yml`, на `main` і щотижня) збирає `decoders/index.json` і
 підписує його **Ed25519**; обидва потрапляють на власний сайт дашборду у Firebase Hosting під
-`/decoders/`. Індекс перелічує всі пакети з `sha256`, розміром, `version`,
+`/decoders/`. Job підпису бере репозиторій і запускає `node src/packs/sign.ts` (лише власні модулі
+Node), нічого не встановлюючи: там, де є ключ, не виконується код жодного npm-пакета. Повна
+перевірка схеми (`npm run packs -- check`) і `npm run packs -- verify-signed` (підписані файли
+перевіряються так, як їх перевірить експортер, вкомпільованими ключами) ідуть у job деплою, який
+ключа ніколи не має, ще до публікації. Індекс перелічує всі пакети з `sha256`, розміром, `version`,
 `min_exporter_version`, `sequence`, що лише зростає (секунди від епохи), і `expires_at`
 (30 днів; щотижневий запуск поновлює).
 

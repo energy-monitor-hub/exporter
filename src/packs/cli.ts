@@ -5,33 +5,27 @@
  *   npm run packs -- proto <pack.json> <file.proto>  embed the .proto as the pack's JSON descriptor
  *   npm run packs -- index <out dir> [stable|beta]   copy packs, write index.json, sign it (CI)
  *   npm run packs -- releases <out dir> <image>      sign releases/releases.json for exporters (CI, #44)
+ *   npm run packs -- release-check                 releases/releases.json is valid; deploy/ pins its newest stable release
+ *   npm run packs -- verify-signed <dir> <image>   check <dir>/decoders and <dir>/releases as an exporter would (CI, before publishing)
  *   npm run packs -- keygen                        new Ed25519 key pair (once, by the operator)
  *
  * Signing reads the private key from DECODER_SIGNING_KEY (PKCS#8 PEM, or its base64 DER).
- * In CI it is a secret of a GitHub environment that only `main` may use.
+ * `index` and `releases` validate with the full schemas, then sign with sign.ts. CI signs with
+ * sign.ts alone (`node src/packs/sign.ts`), in a job that installs nothing (src/packs/sign.ts).
  */
-import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { protoDescriptor } from './descriptor.js';
-import { RELEASES_FORMAT, releaseListSchema, releaseManifestSchema } from '../update/schema.js';
-import { INDEX_FORMAT, type PackIndex } from './schema.js';
-import { parsePack, sha256 } from './verify.js';
+import { DEFAULT_IMAGE_SOURCE } from '../destinations.js';
+import { compareVersions, releaseListSchema, releaseManifestSchema } from '../update/schema.js';
+import { packFiles as listPacks, signIndex, signingKey, signReleases } from './sign.js';
+import { parsePack, publicKeys, verifyIndex, verifyPack, verifySignature } from './verify.js';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 const DECODERS = join(ROOT, 'decoders');
-/** How long a published index stays valid; CI publishes on every deploy, and weekly. */
-const INDEX_TTL_DAYS = 30;
 
-function packFiles(dir = DECODERS): string[] {
-  const out: string[] = [];
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) out.push(...packFiles(p));
-    else if (name.endsWith('.json')) out.push(p);
-  }
-  return out.sort();
-}
+const packFiles = () => listPacks(DECODERS);
 
 function check(): void {
   const ids = new Set<string>();
@@ -51,68 +45,64 @@ function embedProto(packFile: string, protoFile: string): void {
   console.log(`embedded ${relative(ROOT, protoFile)} into ${relative(ROOT, packFile)}`);
 }
 
-function signingKey() {
-  const raw = process.env.DECODER_SIGNING_KEY;
-  if (!raw) throw new Error('DECODER_SIGNING_KEY is not set');
-  const key = raw.includes('BEGIN') ? createPrivateKey(raw) : createPrivateKey({ key: Buffer.from(raw, 'base64'), format: 'der', type: 'pkcs8' });
-  if (key.asymmetricKeyType !== 'ed25519') throw new Error('DECODER_SIGNING_KEY must be an Ed25519 key');
-  return key;
-}
-
+/** Validated with the full pack schema first, then built and signed by sign.ts (what CI runs, without npm). */
 function buildIndex(outDir: string, channel: 'stable' | 'beta'): void {
   const key = signingKey();
-  mkdirSync(outDir, { recursive: true });
-  const now = new Date();
-  const index: PackIndex = {
-    format: INDEX_FORMAT,
-    // Seconds since the epoch: grows with every publish without keeping a counter anywhere.
-    sequence: Math.floor(now.getTime() / 1000),
-    channel,
-    published_at: now.toISOString(),
-    expires_at: new Date(now.getTime() + INDEX_TTL_DAYS * 86400_000).toISOString(),
-    packs: [],
-  };
-  for (const f of packFiles()) {
-    const bytes = readFileSync(f);
-    const pack = parsePack(bytes);
-    const file = `${pack.id}-${pack.version}.json`;
-    writeFileSync(join(outDir, file), bytes);
-    index.packs.push({
-      id: pack.id,
-      version: pack.version,
-      vendor: pack.match.vendor,
-      productCodes: pack.match.productCodes,
-      fallback: pack.match.fallback,
-      file,
-      sha256: sha256(bytes),
-      bytes: bytes.length,
-      min_exporter_version: pack.minExporterVersion,
-    });
-  }
-  const body = Buffer.from(`${JSON.stringify(index, null, 2)}\n`);
-  writeFileSync(join(outDir, 'index.json'), body);
-  writeFileSync(join(outDir, 'index.json.sig'), `${sign(null, body, key).toString('base64')}\n`);
+  check();
+  const index = signIndex(outDir, channel, key, ROOT);
   console.log(`index.json: ${index.packs.length} pack(s), sequence ${index.sequence}, channel ${channel}`);
 }
 
 /** releases/releases.json -> signed releases.json (+ .sig) for the exporters' update check. */
 function buildReleases(outDir: string, image: string): void {
   const key = signingKey();
+  releaseListSchema.parse(JSON.parse(readFileSync(join(ROOT, 'releases', 'releases.json'), 'utf8')));
+  const m = releaseManifestSchema.parse(signReleases(outDir, image, key, ROOT));
+  console.log(`releases.json: ${m.releases.length} release(s), sequence ${m.sequence}`);
+}
+
+/** The compose files whose default image is the newest stable release (release.yml moves the pin). */
+const PINNED_FILES = ['deploy/compose.yaml', 'deploy/docker-compose.yml'];
+
+/**
+ * releases/releases.json is valid, and every compose file starts the release new installs should
+ * get: the newest stable one that is not revoked (while none is stable yet: any one not revoked).
+ */
+function releaseCheck(): void {
   const list = releaseListSchema.parse(JSON.parse(readFileSync(join(ROOT, 'releases', 'releases.json'), 'utf8')));
-  const now = new Date();
-  const manifest = releaseManifestSchema.parse({
-    format: RELEASES_FORMAT,
-    sequence: Math.floor(now.getTime() / 1000),
-    published_at: now.toISOString(),
-    expires_at: new Date(now.getTime() + INDEX_TTL_DAYS * 86400_000).toISOString(),
-    image: image.toLowerCase(),
-    releases: list.releases,
-  });
-  mkdirSync(outDir, { recursive: true });
-  const body = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
-  writeFileSync(join(outDir, 'releases.json'), body);
-  writeFileSync(join(outDir, 'releases.json.sig'), `${sign(null, body, key).toString('base64')}\n`);
-  console.log(`releases.json: ${manifest.releases.length} release(s), sequence ${manifest.sequence}`);
+  const live = list.releases.filter((r) => !r.revoked).sort((a, b) => compareVersions(b.version, a.version));
+  const stable = live.find((r) => r.channel === 'stable');
+  const allowed = (stable ? [stable] : live).map((r) => `${DEFAULT_IMAGE_SOURCE.image}:v${r.version}@${r.digest}`);
+  if (allowed.length === 0) throw new Error('releases/releases.json: no release that is not revoked');
+  const pins = new Set<string>();
+  for (const f of PINNED_FILES) {
+    const text = readFileSync(join(ROOT, f), 'utf8');
+    const found = [...text.matchAll(/ghcr\.io\/[a-z0-9._/-]+:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}/g)].map((m) => m[0]);
+    const bad = found.find((p) => !allowed.includes(p));
+    if (found.length === 0 || bad) {
+      throw new Error(`${f}: the default image must be ${stable ? allowed[0] : 'a release that is not revoked'} (found ${bad ?? 'none'})`);
+    }
+    found.forEach((p) => pins.add(p));
+  }
+  if (pins.size > 1) throw new Error(`deploy/ pins different images: ${[...pins].join(', ')}`);
+  console.log(`ok releases/releases.json (${list.releases.length} release(s)); deploy/ pins ${[...pins][0] ?? ''}`);
+}
+
+/**
+ * The signed files as exporters will check them: signatures against the compiled-in keys (plus
+ * DECODER_PUBLIC_KEYS), schemas, pack hashes, and that the release list names `image`. Runs where
+ * the key is not, before the files are published.
+ */
+function verifySigned(dir: string, image: string): void {
+  const keys = publicKeys((process.env.DECODER_PUBLIC_KEYS ?? '').split(',').map((k) => k.trim()).filter(Boolean));
+  const read = (f: string) => readFileSync(join(dir, f));
+  const index = verifyIndex(read('decoders/index.json'), read('decoders/index.json.sig').toString('utf8'), keys);
+  for (const e of index.packs) verifyPack(read(`decoders/${e.file}`), e);
+  const body = read('releases/releases.json');
+  verifySignature(body, read('releases/releases.json.sig').toString('utf8'), keys, 'release list');
+  const m = releaseManifestSchema.parse(JSON.parse(body.toString('utf8')));
+  if (m.image !== image.toLowerCase()) throw new Error(`the release list is for ${m.image}, not ${image}`);
+  console.log(`ok signed index (${index.packs.length} pack(s)) and release list (${m.releases.length} release(s), ${m.image})`);
 }
 
 function keygen(): void {
@@ -129,10 +119,11 @@ try {
   else if (cmd === 'proto' && args[0] && args[1]) embedProto(args[0], args[1]);
   else if (cmd === 'index' && args[0]) buildIndex(args[0], args[1] === 'beta' ? 'beta' : 'stable');
   else if (cmd === 'releases' && args[0] && args[1]) buildReleases(args[0], args[1]);
-  else if (cmd === 'release-check') console.log(`ok releases/releases.json (${releaseListSchema.parse(JSON.parse(readFileSync(join(ROOT, 'releases', 'releases.json'), 'utf8'))).releases.length} release(s))`);
+  else if (cmd === 'release-check') releaseCheck();
+  else if (cmd === 'verify-signed' && args[0] && args[1]) verifySigned(args[0], args[1]);
   else if (cmd === 'keygen') keygen();
   else {
-    console.error('usage: npm run packs -- check | proto <pack.json> <file.proto> | index <out dir> [stable|beta] | releases <out dir> <image> | release-check | keygen');
+    console.error('usage: npm run packs -- check | proto <pack.json> <file.proto> | index <out dir> [stable|beta] | releases <out dir> <image> | release-check | verify-signed <dir> <image> | keygen');
     process.exitCode = 2;
   }
 } catch (err) {

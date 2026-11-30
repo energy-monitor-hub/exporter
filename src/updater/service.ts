@@ -1,6 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { ImageSource } from '../destinations.js';
 import { fetchReleaseManifest } from '../update/checker.js';
 import { compareVersions, newestRelease, type Release, type ReleaseManifest } from '../update/schema.js';
 import type { ContainerInspect, ContainerSummary, DockerApi } from './docker.js';
@@ -45,6 +46,8 @@ export interface UpdateSettings {
   releasesUrl: string | undefined;
   channel: 'stable' | 'beta';
   keys: readonly KeyObject[];
+  /** The only image to install, and the repository its build provenance must come from. */
+  source: ImageSource;
 }
 
 export interface UpdaterOptions {
@@ -57,7 +60,7 @@ export interface UpdaterOptions {
   stateFile: string;
   probe: (c: ContainerInspect) => Promise<Probe>;
   /** Checks the image's build provenance; undefined turns the check off (UPDATER_ATTESTATION=off). */
-  verifyProvenance: ((image: string, digest: string, version: string) => Promise<void>) | undefined;
+  verifyProvenance: ((source: ImageSource, digest: string, version: string) => Promise<void>) | undefined;
   log: { info(msg: string): void; warn(msg: string): void; error(msg: string): void };
   fetch?: typeof fetch;
   now?: () => number;
@@ -178,6 +181,7 @@ export class UpdaterService {
     const m = await fetchReleaseManifest({
       url: this.settings.releasesUrl,
       keys: this.settings.keys,
+      image: this.settings.source.image,
       now: this.now(),
       ...(this.state.sequence !== undefined ? { minSequence: this.state.sequence } : {}),
       ...(this.o.fetch ? { fetch: this.o.fetch } : {}),
@@ -231,10 +235,12 @@ export class UpdaterService {
       if (job && current) job.from = current;
       const rel = this.pick(m, version, current, auto);
 
-      if (this.o.verifyProvenance) await this.o.verifyProvenance(m.image, rel.digest, rel.version);
+      // The image comes from our own settings; fetchReleaseManifest refused a list naming another.
+      const image = this.settings.source.image;
+      if (this.o.verifyProvenance) await this.o.verifyProvenance(this.settings.source, rel.digest, rel.version);
       this.phase('pulling');
-      await this.o.docker.pull(m.image, rel.digest);
-      const ref = `${m.image}@${rel.digest}`;
+      await this.o.docker.pull(image, rel.digest);
+      const ref = `${image}@${rel.digest}`;
       const img = await this.o.docker.inspectImage(ref);
       if (!img?.RepoDigests?.includes(ref)) throw new Error(`pulled image does not match ${rel.digest}`);
 

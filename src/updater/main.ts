@@ -2,7 +2,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { createServer, request } from 'node:http';
 import { loadConfig } from '../config.js';
-import { DEFAULT_DASHBOARD_URL } from '../destinations.js';
+import { DEFAULT_DASHBOARD_URL, DEFAULT_IMAGE_SOURCE } from '../destinations.js';
 import { publicKeys } from '../packs/verify.js';
 import { exporterVersion } from '../selfcheck.js';
 import { sigstoreTrustedRoot, verifyProvenance } from './attest.js';
@@ -23,7 +23,7 @@ const log = console;
 const env = process.env;
 
 /**
- * Release URL, channel and extra keys come from the exporter container's environment (the
+ * Release URL, channel, extra keys and the trusted image come from the exporter container's environment (the
  * user's .env, applied by compose), so the updater needs no copy of .env and its secrets.
  * The exporter process cannot change its own container's environment.
  */
@@ -35,10 +35,20 @@ function settingsFrom(c: ContainerInspect | undefined): UpdateSettings {
   }
   try {
     const config = loadConfig(vars);
-    return { releasesUrl: config.exporterReleasesUrl, channel: config.exporterChannel, keys: publicKeys(config.decoderPublicKeys) };
+    return {
+      releasesUrl: config.exporterReleasesUrl,
+      channel: config.exporterChannel,
+      keys: publicKeys(config.decoderPublicKeys),
+      source: config.exporterImage,
+    };
   } catch (err) {
     if (c) log.warn(`updater: the exporter's settings are invalid (${(err as Error).message}); using the defaults`);
-    return { releasesUrl: vars.EXPORTER_RELEASES_URL || `${DEFAULT_DASHBOARD_URL}/releases/releases.json`, channel: 'stable', keys: publicKeys() };
+    return {
+      releasesUrl: vars.EXPORTER_RELEASES_URL || `${DEFAULT_DASHBOARD_URL}/releases/releases.json`,
+      channel: 'stable',
+      keys: publicKeys(),
+      source: { ...DEFAULT_IMAGE_SOURCE },
+    };
   }
 }
 const stateDir = env.UPDATER_STATE_DIR || '/state';
@@ -91,7 +101,7 @@ async function main(): Promise<void> {
     stateFile: join(stateDir, 'updater.json'),
     probe,
     verifyProvenance:
-      attestation === 'off' ? undefined : (image, digest, version) => verifyProvenance({ image, digest, version, trustedRoot }),
+      attestation === 'off' ? undefined : (source, digest, version) => verifyProvenance({ source, digest, version, trustedRoot }),
     log,
   });
   await updater.recover();

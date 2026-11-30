@@ -1,4 +1,4 @@
-import { DEFAULT_DASHBOARD_URL, normalizeDashboardUrl } from './destinations.js';
+import { DEFAULT_DASHBOARD_URL, DEFAULT_IMAGE_SOURCE, normalizeDashboardUrl, type ImageSource } from './destinations.js';
 import { SOURCES } from './sources/index.js';
 
 export interface Config {
@@ -63,6 +63,12 @@ export interface Config {
    */
   exporterReleasesUrl: string;
   exporterChannel: 'stable' | 'beta';
+  /**
+   * The only image a release list may name, and the repository its build provenance must come
+   * from: the project's (DEFAULT_IMAGE_SOURCE), or a fork's from EXPORTER_IMAGE_REPO /
+   * ECOFLOW_IMAGE_REPO with EXPORTER_REPOSITORY_ID and EXPORTER_OWNER_ID.
+   */
+  exporterImage: ImageSource;
   /** The updater container (src/updater/), set by compose; without it updates are manual. */
   updaterUrl: string | undefined;
 }
@@ -84,6 +90,26 @@ function int(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number
   const v = raw === undefined || raw === '' ? fallback : Number(raw);
   if (!Number.isInteger(v) || v < min || v > max) throw new Error(`Invalid ${name}: ${raw}`);
   return v;
+}
+
+/** Same form as the release list's `image` (src/update/schema.ts). */
+const IMAGE_REPO = /^[a-z0-9.-]+(:\d+)?(\/[a-z0-9._-]+)+$/;
+
+function githubId(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const v = env[name]?.trim();
+  if (!v) return undefined;
+  if (!/^\d{1,20}$/.test(v)) throw new Error(`Invalid ${name}: ${v} (a number: GitHub's id)`);
+  return v;
+}
+
+export function imageSource(env: NodeJS.ProcessEnv): ImageSource {
+  const image = (env.EXPORTER_IMAGE_REPO || env.ECOFLOW_IMAGE_REPO || DEFAULT_IMAGE_SOURCE.image).trim().toLowerCase();
+  if (!IMAGE_REPO.test(image)) throw new Error(`Invalid EXPORTER_IMAGE_REPO: ${image} (ghcr.io/<owner>/<repo>)`);
+  // The project's ids belong to the project's image only; a fork pins its own or none.
+  const own = image === DEFAULT_IMAGE_SOURCE.image;
+  const repositoryId = githubId(env, 'EXPORTER_REPOSITORY_ID') ?? (own ? DEFAULT_IMAGE_SOURCE.repositoryId : undefined);
+  const ownerId = githubId(env, 'EXPORTER_OWNER_ID') ?? (own ? DEFAULT_IMAGE_SOURCE.ownerId : undefined);
+  return { image, ...(repositoryId ? { repositoryId } : {}), ...(ownerId ? { ownerId } : {}) };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -124,6 +150,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     exporterUpdates: oneOf(env, 'EXPORTER_UPDATES', ['off', 'notify'] as const, 'notify'),
     exporterReleasesUrl: env.EXPORTER_RELEASES_URL || `${dashboardUrl}/releases/releases.json`,
     exporterChannel: oneOf(env, 'EXPORTER_CHANNEL', ['stable', 'beta'] as const, 'stable'),
+    exporterImage: imageSource(env),
     updaterUrl: env.UPDATER_URL || undefined,
   };
 }

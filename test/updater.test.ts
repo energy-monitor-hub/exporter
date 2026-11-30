@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RELEASES_FORMAT, type Release, type ReleaseManifest } from '../src/update/schema.js';
 import { UpdaterClient } from '../src/update/updater-client.js';
-import { checkStatement, githubRepo, seedTrustedRoot, verifyProvenance } from '../src/updater/attest.js';
+import { imageSource } from '../src/config.js';
+import { DEFAULT_IMAGE_SOURCE } from '../src/destinations.js';
+import { checkStatement, derUtf8, githubRepo, provenancePolicy, seedTrustedRoot, verifyProvenance } from '../src/updater/attest.js';
 import type { ContainerInspect, ContainerSummary, DockerApi, ImageInspect } from '../src/updater/docker.js';
 import { handle } from '../src/updater/http.js';
 import { UpdaterService, type UpdaterOptions } from '../src/updater/service.js';
@@ -192,13 +194,13 @@ describe('UpdaterService', () => {
     ...over,
   });
 
-  function setup(releases: Release[], over: Partial<UpdaterOptions> = {}) {
+  function setup(releases: Release[], over: Partial<UpdaterOptions> = {}, listImage = IMAGE) {
     const m: ReleaseManifest = {
       format: RELEASES_FORMAT,
       sequence: 5,
       published_at: '2026-11-22T00:00:00.000Z',
       expires_at: new Date(Date.now() + 86400_000).toISOString(),
-      image: IMAGE,
+      image: listImage,
       releases,
     };
     const body = Buffer.from(JSON.stringify(m));
@@ -214,7 +216,7 @@ describe('UpdaterService', () => {
     const provenance = vi.fn(async () => undefined);
     const svc = new UpdaterService({
       docker,
-      settings: () => ({ releasesUrl: 'https://example.test/releases.json', channel: 'stable', keys: [publicKey] }),
+      settings: () => ({ releasesUrl: 'https://example.test/releases.json', channel: 'stable', keys: [publicKey], source: { image: IMAGE } }),
       project: PROJECT,
       service: 'exporter',
       stateFile: join(mkdtempSync(join(tmpdir(), 'updater-')), 'updater.json'),
@@ -235,7 +237,7 @@ describe('UpdaterService', () => {
     const s = await svc.status();
     expect(s.job).toMatchObject({ version: '0.2.0', from: '0.1.0', phase: 'done' });
     expect(s.current).toBe('0.2.0');
-    expect(provenance).toHaveBeenCalledWith(IMAGE, D('b'), '0.2.0');
+    expect(provenance).toHaveBeenCalledWith({ image: IMAGE }, D('b'), '0.2.0');
     expect(docker.calls).toContain(`pull ${IMAGE}@${D('b')}`);
     expect(docker.names()).toEqual([`ecoflow-exporter-1:${IMAGE}@${D('b')}:up`]);
   });
@@ -253,6 +255,16 @@ describe('UpdaterService', () => {
     expect(s.job?.phase).toBe('failed');
     expect(s.job?.error).toMatch(error);
     expect(docker.names()).toEqual(['ecoflow-exporter-1:old:up']);
+  });
+
+  it('installs nothing from a list that names another image', async () => {
+    const { svc, docker, provenance } = setup([rel('0.2.0', 'b')], {}, 'ghcr.io/someone/else');
+    svc.request('0.2.0');
+    await svc.wait();
+    const s = await svc.status();
+    expect(s.job).toMatchObject({ phase: 'failed', error: expect.stringMatching(/not ghcr.io\/example\/exporter/) as unknown });
+    expect(provenance).not.toHaveBeenCalled();
+    expect(docker.calls.some((c) => c.startsWith('pull'))).toBe(false);
   });
 
   it('starts nothing when the provenance check fails', async () => {
@@ -313,44 +325,98 @@ describe('UpdaterService', () => {
 });
 
 describe('build provenance', () => {
-  const fixture = readFileSync(new URL('./fixtures/attestation/v0.1.1.json', import.meta.url), 'utf8');
-  const digest = 'sha256:2a18e83d9c649cd3b83b0aed008848ec1c5473d04511e0038cc7cbf7b505db6a';
-  const image = 'ghcr.io/energy-monitor-hub/exporter';
+  // v0.4.2 has two attestations for its digest: from the main branch and from the tag.
+  const fixture = readFileSync(new URL('./fixtures/attestation/v0.4.2.json', import.meta.url), 'utf8');
+  const digest = 'sha256:03131ed26ce6c1290b2e864cd1dd0d648b7f8db36c82e1dc585846a7425fddee';
+  // Built in the repository the project had before it was re-created (another repository id).
+  const oldFixture = readFileSync(new URL('./fixtures/attestation/v0.1.1.json', import.meta.url), 'utf8');
+  const oldDigest = 'sha256:2a18e83d9c649cd3b83b0aed008848ec1c5473d04511e0038cc7cbf7b505db6a';
+  const source = { ...DEFAULT_IMAGE_SOURCE };
   const api = (async () => new Response(fixture)) as unknown as typeof fetch;
   const trustedRoot = async () => seedTrustedRoot();
 
   it('maps the image to its repository', () => {
-    expect(githubRepo(image)).toBe('energy-monitor-hub/exporter');
+    expect(githubRepo(source.image)).toBe('energy-monitor-hub/exporter');
     expect(() => githubRepo('docker.io/library/node')).toThrow(/ghcr.io/);
   });
 
-  it('accepts the real v0.1.1 attestation', async () => {
-    await expect(verifyProvenance({ image, digest, version: '0.1.1', trustedRoot, fetch: api })).resolves.toBeUndefined();
+  it('accepts the real v0.4.2 attestation from the tag', async () => {
+    await expect(verifyProvenance({ source, digest, version: '0.4.2', trustedRoot, fetch: api })).resolves.toBeUndefined();
   });
 
-  it('rejects it for another version, digest or repository', async () => {
-    await expect(verifyProvenance({ image, digest, version: '0.1.2', trustedRoot, fetch: api })).rejects.toThrow(/v0.1.2 tag/);
-    await expect(verifyProvenance({ image, digest: D('b'), version: '0.1.1', trustedRoot, fetch: api })).rejects.toThrow(/another image digest/);
-    await expect(verifyProvenance({ image: 'ghcr.io/someone/exporter', digest, version: '0.1.1', trustedRoot, fetch: api })).rejects.toThrow(/built from https:\/\/github.com\/energy-monitor-hub/);
+  it('rejects it for another version, digest, repository or repository id', async () => {
+    await expect(verifyProvenance({ source, digest, version: '0.4.3', trustedRoot, fetch: api })).rejects.toThrow(/v0.4.3 tag/);
+    await expect(verifyProvenance({ source, digest: D('b'), version: '0.4.2', trustedRoot, fetch: api })).rejects.toThrow(/another image digest/);
+    await expect(verifyProvenance({ source: { image: 'ghcr.io/someone/exporter' }, digest, version: '0.4.2', trustedRoot, fetch: api })).rejects.toThrow(
+      /built from https:\/\/github.com\/energy-monitor-hub/,
+    );
+    // The statement can be made to say anything by its workflow; the certificate cannot.
+    await expect(verifyProvenance({ source: { ...source, repositoryId: '1' }, digest, version: '0.4.2', trustedRoot, fetch: api })).rejects.toThrow(/repository id|OID/);
+    await expect(verifyProvenance({ source: { ...source, ownerId: '1' }, digest, version: '0.4.2', trustedRoot, fetch: api })).rejects.toThrow(/owner id|OID/);
+  });
+
+  it('rejects a build from a re-created repository of the same name', async () => {
+    const old = (async () => new Response(oldFixture)) as unknown as typeof fetch;
+    await expect(verifyProvenance({ source, digest: oldDigest, version: '0.1.1', trustedRoot, fetch: old })).rejects.toThrow(/repository id|OID/);
+    // Without pinned ids (a fork that set none) the name alone is checked.
+    await expect(verifyProvenance({ source: { image: source.image }, digest: oldDigest, version: '0.1.1', trustedRoot, fetch: old })).resolves.toBeUndefined();
+  });
+
+  it('pins the certificate: anchored workflow name, GitHub issuer, repository ids', () => {
+    const p = provenancePolicy(source, '0.4.2');
+    const san = p.subjectAlternativeName;
+    expect(san.test('https://github.com/energy-monitor-hub/exporter/.github/workflows/exporter-image.yml@refs/tags/v0.4.2')).toBe(true);
+    expect(san.test('https://github.com/energy-monitor-hub/exporter/.github/workflows/exporter-image.yml@refs/tags/v0.4.21')).toBe(false);
+    expect(san.test('https://github.com/energy-monitor-hub/exporter/xgithub/workflows/exporter-imageXyml@refs/tags/v0.4.2')).toBe(false);
+    expect(p.extensions.issuer).toBe('https://token.actions.githubusercontent.com');
+    expect(p.oids?.map((o) => o.value)).toEqual([derUtf8('1475420824'), derUtf8('359966592')]);
+    expect(derUtf8('42')).toEqual(Buffer.from([0x0c, 2, 0x34, 0x32]));
   });
 
   it('rejects a statement whose signature does not cover it', async () => {
     const tampered = JSON.parse(fixture) as { attestations: { bundle: { dsseEnvelope: { payload: string } } }[] };
-    const env = tampered.attestations[0]!.bundle.dsseEnvelope;
-    const st = JSON.parse(Buffer.from(env.payload, 'base64').toString('utf8')) as { subject: { digest: { sha256: string } }[] };
-    st.subject[0]!.digest.sha256 = 'b'.repeat(64);
-    env.payload = Buffer.from(JSON.stringify(st)).toString('base64');
+    for (const a of tampered.attestations) {
+      const env = a.bundle.dsseEnvelope;
+      const st = JSON.parse(Buffer.from(env.payload, 'base64').toString('utf8')) as { subject: { digest: { sha256: string } }[] };
+      st.subject[0]!.digest.sha256 = 'b'.repeat(64);
+      env.payload = Buffer.from(JSON.stringify(st)).toString('base64');
+    }
     const fetchFn = (async () => new Response(JSON.stringify(tampered))) as unknown as typeof fetch;
-    await expect(verifyProvenance({ image, digest: D('b'), version: '0.1.1', trustedRoot, fetch: fetchFn })).rejects.toThrow(/payload hash mismatch|signature/i);
+    await expect(verifyProvenance({ source, digest: D('b'), version: '0.4.2', trustedRoot, fetch: fetchFn })).rejects.toThrow(/payload hash mismatch|signature/i);
   });
 
   it('checks the statement fields', () => {
     const st = {
       predicateType: 'https://slsa.dev/provenance/v1',
       subject: [{ digest: { sha256: 'a'.repeat(64) } }],
-      predicate: { buildDefinition: { externalParameters: { workflow: { repository: 'https://github.com/o/r', path: '.github/workflows/other.yml', ref: 'refs/tags/v1.0.0' } } } },
+      predicate: {
+        buildDefinition: {
+          externalParameters: { workflow: { repository: 'https://github.com/o/r', path: '.github/workflows/exporter-image.yml', ref: 'refs/tags/v1.0.0' } },
+          internalParameters: { github: { repository_id: '7', repository_owner_id: '8' } },
+        },
+      },
     };
+    expect(() => checkStatement(st, 'o/r', D('a'), '1.0.0', { repositoryId: '7', ownerId: '8' })).not.toThrow();
+    expect(() => checkStatement(st, 'o/r', D('a'), '1.0.0', { repositoryId: '9' })).toThrow(/repository id 7/);
+    st.predicate.buildDefinition.externalParameters.workflow.path = '.github/workflows/other.yml';
     expect(() => checkStatement(st, 'o/r', D('a'), '1.0.0')).toThrow(/other.yml/);
+  });
+});
+
+describe('trusted image settings', () => {
+  it("is the project's image with its ids by default", () => {
+    expect(imageSource({})).toEqual(DEFAULT_IMAGE_SOURCE);
+  });
+
+  it("takes a fork's image without the project's ids", () => {
+    expect(imageSource({ ECOFLOW_IMAGE_REPO: 'ghcr.io/Someone/exporter' })).toEqual({ image: 'ghcr.io/someone/exporter' });
+    expect(imageSource({ EXPORTER_IMAGE_REPO: 'ghcr.io/someone/exporter', EXPORTER_REPOSITORY_ID: '12', EXPORTER_OWNER_ID: '34' })).toEqual({
+      image: 'ghcr.io/someone/exporter',
+      repositoryId: '12',
+      ownerId: '34',
+    });
+    expect(() => imageSource({ EXPORTER_REPOSITORY_ID: 'abc' })).toThrow(/EXPORTER_REPOSITORY_ID/);
+    expect(() => imageSource({ EXPORTER_IMAGE_REPO: 'https://evil.example' })).toThrow(/EXPORTER_IMAGE_REPO/);
   });
 });
 
