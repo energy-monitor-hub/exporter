@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "0.4.3",
+      "digest": "sha256:63b8a18b6720a4c680375e0a786676b253456dbd4f1eb7660ed4f6b3138be083",
+      "channel": "beta",
+      "published_at": "2026-11-30T22:11:44.000Z",
+      "min_db_migration": "20261123080000",
+      "notes": "harden the exporter update chain.",
+      "revoked": false
+    },
+    {
       "version": "0.4.2",
       "digest": "sha256:03131ed26ce6c1290b2e864cd1dd0d648b7f8db36c82e1dc585846a7425fddee",
       "channel": "beta",
