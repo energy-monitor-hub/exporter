@@ -11,7 +11,7 @@ COMPOSE_DEV := $(COMPOSE) -f deploy/docker-compose.dev.yml
 help: ## Show this help
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  make %-16s %s\n", $$1, $$2}'
 
-exporter-update: ## Pull the image from ghcr.io and (re)start the exporter and its updater (releases: the status page's Update button)
+exporter-update: ## Pull the pinned stable release from ghcr.io and (re)start the exporter and its updater (later releases: the status page's Update button)
 	$(COMPOSE) pull exporter updater
 	$(COMPOSE) up -d exporter updater
 

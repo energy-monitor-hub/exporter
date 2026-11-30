@@ -14,7 +14,8 @@ name: release
 #     same way. The dashboard publishes the list after its submodule bump (its bump-exporter.yml).
 #   Run workflow: the same by hand: auto (the level of the commits since the previous tag) or a
 #     chosen level, e.g. to release changes that were merged as chore.
-#   Daily (promote): the newest release, beta for 7 days and not revoked, becomes stable.
+#   Daily (promote): the newest release, beta for 7 days and not revoked, becomes stable, and
+#     deploy/compose.yaml + deploy/docker-compose.yml pin it by digest for new installs.
 # The workflows commit as github-actions[bot]; their PRs are merged with GITHUB_TOKEN, which starts
 # no workflows, so they never start this one again. Needs "Allow GitHub Actions to create and
 # approve pull requests" (the dashboard's infra/release-bots.tf).
@@ -126,5 +127,11 @@ jobs:
           fi
           jq --arg v "$v" '.releases |= map(if .version == $v then .channel = "stable" else . end)' "$f" > "$RUNNER_TEMP/r.json"
           mv "$RUNNER_TEMP/r.json" "$f"
-          echo "v$v has been beta for 7 days without being revoked (docs/UPDATES.md, beta period). Stable exporters are offered it once the dashboard publishes the list (its submodule bump)." > "$RUNNER_TEMP/body.md"
+          # New installs start the newest stable release, pinned by digest (`packs -- release-check`).
+          d="$(jq -r --arg v "$v" '.releases[] | select(.version == $v) | .digest' "$f")"
+          for c in deploy/compose.yaml deploy/docker-compose.yml; do
+            sed -E -i "s#(ghcr\.io/[a-z0-9._/-]+):v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}#\1:v$v@$d#g" "$c"
+            grep -q ":v$v@$d" "$c" || { echo "::error::$c: no pinned image to move"; exit 1; }
+          done
+          echo "v$v has been beta for 7 days without being revoked (docs/UPDATES.md, beta period). Stable exporters are offered it once the dashboard publishes the list (its submodule bump); new installs start it (the pin in \`deploy/\`)." > "$RUNNER_TEMP/body.md"
           .github/scripts/open-pr.sh "release-list/v$v-stable" "chore(release-list): v$v stable" "$RUNNER_TEMP/body.md" >/dev/null

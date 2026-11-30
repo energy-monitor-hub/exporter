@@ -128,6 +128,7 @@ async function main(): Promise<void> {
     mode: config.exporterUpdates,
     channel: config.exporterChannel,
     keys: packKeys,
+    image: config.exporterImage.image,
     currentVersion: exporterVersion,
     log,
   });

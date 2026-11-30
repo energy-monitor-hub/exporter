@@ -76,8 +76,10 @@ The dashboard's **Exporters** page (`/exporters`) has the steps with this instan
    ```bash
    docker run -d --name ecoflow-exporter --restart unless-stopped \
      -p 127.0.0.1:9101:9101 -v ecoflow-exporter:/data \
-     ghcr.io/<owner>/<repo>:main
+     ghcr.io/<owner>/<repo>:vX.Y.Z@sha256:<digest>
    ```
+
+   (the newest stable release, as `deploy/compose.yaml` pins it)
 
    Without Docker, install the single-file binary from the GitHub release instead ([docs/NATIVE.md](docs/NATIVE.md)).
 2. Open the status page **http://127.0.0.1:9101/** on that machine, press **Log in**, sign in to the dashboard and approve the request.
@@ -96,7 +98,7 @@ docker compose -f deploy/docker-compose.yml pull
 docker compose -f deploy/docker-compose.yml up -d
 ```
 
-This starts the updater too: the status page installs releases with one click. To update to the latest `main` instead: `make exporter-update` again. To use your fork's image, `export ECOFLOW_IMAGE_REPO=ghcr.io/<you>/<repo>` (or put it in `deploy/.env`). `up -d --build` builds the image locally from the current code instead.
+This starts the newest stable release (pinned by digest) and the updater: the status page installs later releases with one click. To try unreleased code: `ECOFLOW_EXPORTER_IMAGE=ghcr.io/<owner>/<repo>:main make exporter-update`. A fork sets `ECOFLOW_EXPORTER_IMAGE` to its own release and `ECOFLOW_IMAGE_REPO=ghcr.io/<you>/<repo>` in `.env` (the only image its updater accepts, [docs/UPDATES.md](docs/UPDATES.md#what-a-new-install-starts)). To build the image locally from the current code: `ECOFLOW_EXPORTER_IMAGE=ecoflow-exporter:local docker compose -f deploy/docker-compose.yml up -d --build`.
 
 No `.env` is needed; for other destinations while developing, see above. The exporter never needs the `service_role` key.
 
@@ -177,11 +179,11 @@ The server decides whether it needs the sample (models already supported, or wit
 
 GitHub Actions (`.github/workflows/exporter-image.yml`) builds the exporter image for `linux/amd64` and `linux/arm64` (Apple Silicon Macs) on every push to `main` that touches `src/`, `package*.json`, `Dockerfile`, …, and pushes it to the GitHub Container Registry of the repository it runs in: `ghcr.io/<owner>/<repo>`, `<owner>/<repo>` being this repository or your fork. Every pushed digest gets a build provenance attestation (see [Verify what you run](#verify-what-you-run)).
 
-- `deploy/docker-compose.yml` defaults to this repository's image. `ECOFLOW_IMAGE_REPO` (for example `ghcr.io/<you>/<repo>`, in the shell or in `deploy/.env`) switches it to a fork's.
-- Tags: `:main` (latest) and `:sha-<commit>`. At most 3 versions are kept (`:main` and the 2 before it); older ones are deleted after every push. Each build's size is shown in the run summary (≈ 67 MB per architecture).
+- `deploy/compose.yaml` and `deploy/docker-compose.yml` start this repository's newest stable release, pinned by digest; `ECOFLOW_EXPORTER_IMAGE` (in the shell or `.env`) starts another image ([docs/UPDATES.md](docs/UPDATES.md#what-a-new-install-starts)).
+- Tags: `:vX.Y.Z` for releases (kept), `:main` (latest `main`, for trying unreleased code) and `:sha-<commit>`. At most 3 versions are kept (`:main` and the 2 before it); older ones are deleted after every push. Each build's size is shown in the run summary (≈ 67 MB per architecture).
 - A PR only builds both architectures (as a check) and pushes nothing.
 - Layer cache: GitHub Actions cache (`type=gha`), not counted as ghcr storage.
-- The image is used by the `:main` tag, not by digest: it is built from this repository, and everything inside it (base image, npm) is pinned exactly.
+- Installs use a release by digest, never `:main`: a digest cannot change, and releases go through the beta period first. Everything inside the image (base image, npm) is pinned exactly too.
 - New ghcr packages are private by default. To let anyone pull it without logging in, make the package public (package page → Package settings → Change visibility). Otherwise, log in on the machine that runs the exporter with your own account: `docker login ghcr.io -u <your-github-username>`, password a [classic token](https://github.com/settings/tokens/new?scopes=read:packages&description=ghcr%20pull) with only `read:packages` (ghcr doesn't accept fine-grained tokens).
 
 ## Development

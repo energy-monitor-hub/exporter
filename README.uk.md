@@ -76,8 +76,10 @@ npm run build && npm start
    ```bash
    docker run -d --name ecoflow-exporter --restart unless-stopped \
      -p 127.0.0.1:9101:9101 -v ecoflow-exporter:/data \
-     ghcr.io/<owner>/<repo>:main
+     ghcr.io/<owner>/<repo>:vX.Y.Z@sha256:<digest>
    ```
+
+   (найновіший stable реліз, як його закріплює `deploy/compose.yaml`)
 
    Без Docker натомість встанови однофайловий бінарник із релізу на GitHub ([docs/uk/NATIVE.md](docs/uk/NATIVE.md)).
 2. На тій самій машині відкрий сторінку стану **http://127.0.0.1:9101/**, натисни **Log in**, увійди в дашборд і підтвердь запит.
@@ -96,7 +98,7 @@ docker compose -f deploy/docker-compose.yml pull
 docker compose -f deploy/docker-compose.yml up -d
 ```
 
-Так запускається й оновлювач: сторінка стану встановлює релізи одним натиском. Оновити натомість до свіжого `main`: знову `make exporter-update`. Образ свого форку: `export ECOFLOW_IMAGE_REPO=ghcr.io/<ти>/<repo>` (або в `deploy/.env`). `up -d --build` натомість збирає образ локально з поточного коду.
+Так запускається найновіший stable реліз (закріплений за digest) і оновлювач: сторінка стану встановлює наступні релізи одним натиском. Спробувати невипущений код: `ECOFLOW_EXPORTER_IMAGE=ghcr.io/<owner>/<repo>:main make exporter-update`. Форк задає в `.env` `ECOFLOW_EXPORTER_IMAGE` (свій реліз) і `ECOFLOW_IMAGE_REPO=ghcr.io/<ти>/<repo>` (єдиний образ, який прийме його оновлювач, [docs/uk/UPDATES.md](docs/uk/UPDATES.md#що-запускає-нова-установка)). Зібрати образ локально з поточного коду: `ECOFLOW_EXPORTER_IMAGE=ecoflow-exporter:local docker compose -f deploy/docker-compose.yml up -d --build`.
 
 `.env` не потрібен; інші адреси для розробки див. вище. Ключ `service_role` експортеру не потрібен ніколи.
 
@@ -177,11 +179,11 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml run
 
 GitHub Actions (`.github/workflows/exporter-image.yml`) збирає образ експортера для `linux/amd64` і `linux/arm64` (Mac на Apple Silicon) на кожен push у `main`, що чіпає `src/`, `package*.json`, `Dockerfile`, …, і кладе його в GitHub Container Registry того репозиторію, де запущений: `ghcr.io/<owner>/<repo>`, де `<owner>/<repo>` — цей репозиторій або твій форк. Кожен запушений digest отримує build provenance attestation (див. [Перевір, що запускаєш](#перевір-що-запускаєш)).
 
-- `deploy/docker-compose.yml` за замовчуванням бере образ цього репозиторію. `ECOFLOW_IMAGE_REPO` (наприклад `ghcr.io/<ти>/<repo>`, у shell або в `deploy/.env`) перемикає його на образ форку.
-- Теги: `:main` (останній) і `:sha-<коміт>`. Зберігається не більше 3 версій (`:main` і 2 попередні), старіші видаляються після кожного push. Розмір кожної збірки видно в summary запуску (≈ 67 МБ на архітектуру).
+- `deploy/compose.yaml` і `deploy/docker-compose.yml` запускають найновіший stable реліз цього репозиторію, закріплений за digest; `ECOFLOW_EXPORTER_IMAGE` (у shell або `.env`) запускає інший образ ([docs/uk/UPDATES.md](docs/uk/UPDATES.md#що-запускає-нова-установка)).
+- Теги: `:vX.Y.Z` для релізів (зберігаються), `:main` (останній `main`, щоб спробувати невипущений код) і `:sha-<коміт>`. Зберігається не більше 3 версій (`:main` і 2 попередні), старіші видаляються після кожного push. Розмір кожної збірки видно в summary запуску (≈ 67 МБ на архітектуру).
 - PR лише збирає обидві архітектури (перевірка), нічого не пушить.
 - Кеш шарів: GitHub Actions cache (`type=gha`), не рахується як сховище ghcr.
-- Образ береться за тегом `:main`, а не за digest: це власна збірка з цього репозиторію, а все, що всередині (базовий образ, npm), закріплено точно.
+- Установки беруть реліз за digest, ніколи `:main`: digest не може змінитися, а релізи спершу проходять період beta. Усе всередині образу (базовий образ, npm) теж закріплено точно.
 - Нові пакети в ghcr за замовчуванням приватні. Щоб будь-хто міг його стягнути без логіну, зроби пакет публічним (сторінка пакета → Package settings → Change visibility). Інакше залогінься на машині, де працює експортер, своїм акаунтом: `docker login ghcr.io -u <твій-github-логін>`, пароль — [classic token](https://github.com/settings/tokens/new?scopes=read:packages&description=ghcr%20pull) лише з правом `read:packages` (fine-grained ghcr не приймає).
 
 ## Розробка

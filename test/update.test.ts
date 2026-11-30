@@ -59,6 +59,7 @@ describe('UpdateChecker', () => {
       mode: 'notify',
       channel: 'stable',
       keys: [publicKey],
+      image: 'ghcr.io/example/exporter',
       currentVersion: current,
       log,
       fetch: fetchImpl,
@@ -90,8 +91,23 @@ describe('UpdateChecker', () => {
     expect(old.status().error).toMatch(/expired/);
   });
 
+  it('refuses a list that names another image', async () => {
+    const { c } = checker(manifest([rel('0.2.0')], { image: 'ghcr.io/someone/else' }));
+    await c.check();
+    expect(c.status().error).toMatch(/for ghcr.io\/someone\/else, not ghcr.io\/example\/exporter/);
+    expect(c.status().latest).toBeUndefined();
+  });
+
   it('does nothing when off or not configured', async () => {
-    const c = new UpdateChecker({ manifestUrl: undefined, mode: 'notify', channel: 'stable', keys: [publicKey], currentVersion: '0.1.0', log });
+    const c = new UpdateChecker({
+      manifestUrl: undefined,
+      mode: 'notify',
+      channel: 'stable',
+      keys: [publicKey],
+      image: 'ghcr.io/example/exporter',
+      currentVersion: '0.1.0',
+      log,
+    });
     await c.check();
     expect(c.status()).toMatchObject({ configured: false, current: '0.1.0' });
   });

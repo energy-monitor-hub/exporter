@@ -4,11 +4,14 @@ name: ecoflow
 # The image is built for amd64 + arm64 in GitHub Actions (exporter-image.yml):
 #   docker compose -f deploy/docker-compose.yml pull && docker compose -f deploy/docker-compose.yml up -d
 # Settings: .env in the repository root (next to .env.example).
-# Defaults to this repository's image; ECOFLOW_IMAGE_REPO=ghcr.io/<owner>/<repo> (shell or
-# deploy/.env) takes a fork's. `up --build` builds it locally instead.
-# ECOFLOW_EXPORTER_IMAGE pins the image compose starts with instead of :main. Later versions
-# come through the updater service below: the status page's "Update" button (docs/UPDATES.md).
-x-exporter-image: &exporter-image ${ECOFLOW_EXPORTER_IMAGE:-${ECOFLOW_IMAGE_REPO:-ghcr.io/energy-monitor-hub/exporter}:main}
+# Defaults to this repository's newest stable release, pinned by digest (release.yml moves the
+# pin when a release becomes stable). Later versions come through the updater service below: the
+# status page's "Update" button (docs/UPDATES.md). Another image (shell or deploy/.env):
+# ECOFLOW_EXPORTER_IMAGE=ghcr.io/<owner>/<repo>:<tag or @digest>, e.g. :main to try unreleased
+# code. A fork also sets ECOFLOW_IMAGE_REPO=ghcr.io/<you>/<repo> in the root .env (the only
+# image the updater may install). To build it locally instead (a pinned digest cannot be a
+# build's tag): ECOFLOW_EXPORTER_IMAGE=ecoflow-exporter:local ... up -d --build
+x-exporter-image: &exporter-image ${ECOFLOW_EXPORTER_IMAGE:-ghcr.io/energy-monitor-hub/exporter:v0.4.2@sha256:03131ed26ce6c1290b2e864cd1dd0d648b7f8db36c82e1dc585846a7425fddee}
 
 services:
   exporter:

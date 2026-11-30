@@ -49,7 +49,9 @@ every change, and `minExporterVersion` when the pack needs a newer interpreter.
 
 CI (`.github/workflows/deploy-web.yml`, on `main` and weekly) builds `decoders/index.json` and
 signs it with **Ed25519**; both go to the dashboard's own Firebase Hosting site under
-`/decoders/`. The index lists every pack with its `sha256`, size, `version`,
+`/decoders/`. The signing job checks out the repository and runs `node src/packs/sign.ts`
+(Node's own modules only) with nothing installed: no npm package's code runs where the key is.
+The full schema check (`npm run packs -- check`) runs in jobs without the key. The index lists every pack with its `sha256`, size, `version`,
 `min_exporter_version`, a `sequence` that only grows (seconds since the epoch) and an
 `expires_at` (30 days; the weekly run renews it).
 

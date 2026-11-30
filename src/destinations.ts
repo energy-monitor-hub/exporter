@@ -13,6 +13,28 @@ import { dirname } from 'node:path';
  */
 export const DEFAULT_DASHBOARD_URL = 'https://energy-monitor-hub.web.app';
 
+/** Where exporter images come from: the registry name, and the GitHub ids of the repository that builds them. */
+export interface ImageSource {
+  /** `ghcr.io/<owner>/<repo>` */
+  image: string;
+  /** GitHub's numeric id of the repository; a re-created or re-registered repository of the same name gets another one. */
+  repositoryId?: string;
+  /** GitHub's numeric id of the repository's owner (user or organization). */
+  ownerId?: string;
+}
+
+/**
+ * The project's own image. A release list is accepted only for this image, and the updater
+ * starts an image only with build provenance from this repository, checked by its ids as well
+ * as its name (docs/UPDATES.md). Forks set EXPORTER_IMAGE_REPO (or ECOFLOW_IMAGE_REPO) and
+ * EXPORTER_REPOSITORY_ID / EXPORTER_OWNER_ID in .env.
+ */
+export const DEFAULT_IMAGE_SOURCE: Readonly<Required<ImageSource>> = {
+  image: 'ghcr.io/energy-monitor-hub/exporter',
+  repositoryId: '1475420824',
+  ownerId: '359966592',
+};
+
 /** What `<dashboard>/exporter.json` says. The anon key is public by design (RLS applies). */
 export interface DashboardInfo {
   supabaseUrl: string;

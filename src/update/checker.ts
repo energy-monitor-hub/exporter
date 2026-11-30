@@ -10,6 +10,8 @@ export interface UpdateCheckerOptions {
   mode: ExporterUpdates;
   channel: 'stable' | 'beta';
   keys: readonly KeyObject[];
+  /** The only image the list may name (config.exporterImage). */
+  image: string;
   currentVersion: string;
   log: Logger;
   fetch?: typeof fetch;
@@ -79,6 +81,7 @@ export class UpdateChecker {
       this.manifest = await fetchReleaseManifest({
         url: this.o.manifestUrl,
         keys: this.o.keys,
+        image: this.o.image,
         now,
         ...(this.manifest ? { minSequence: this.manifest.sequence } : {}),
         ...(this.o.fetch ? { fetch: this.o.fetch } : {}),
@@ -97,6 +100,11 @@ export class UpdateChecker {
 export interface FetchManifestOptions {
   url: string;
   keys: readonly KeyObject[];
+  /**
+   * The image this exporter trusts. A list naming another one is refused: the signing key alone
+   * must not be able to send exporters (or people updating by hand) to another registry.
+   */
+  image: string;
   now: number;
   /** Refuse a list older than one already seen (replay of an old, validly signed list). */
   minSequence?: number;
@@ -113,6 +121,7 @@ export async function fetchReleaseManifest(o: FetchManifestOptions): Promise<Rel
   const sig = Buffer.from(await get(o, `${o.url}.sig`, 1024)).toString('utf8');
   verifySignature(body, sig, o.keys, 'release list');
   const m = releaseManifestSchema.parse(JSON.parse(Buffer.from(body).toString('utf8')));
+  if (m.image !== o.image) throw new Error(`the release list is for ${m.image}, not ${o.image}`);
   if (Date.parse(m.expires_at) <= o.now) throw new Error('the published release list has expired');
   if (o.minSequence !== undefined && m.sequence < o.minSequence) throw new Error('refused an older release list');
   return m;
