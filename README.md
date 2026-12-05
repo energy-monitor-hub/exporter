@@ -49,7 +49,7 @@ make record ARGS="--minutes 20"   # or stops by itself
 
 ## Without Docker
 
-You need npm ≥ 11.10 (Node 22 ships npm 10, which ignores the quarantine): `npm install -g npm@11.21.3`.
+You need npm ≥ 11.10 (Node 22 ships npm 10, which ignores the quarantine): `npm install -g npm@12.2.3`.
 
 ```bash
 npm ci
