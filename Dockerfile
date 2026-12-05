@@ -23,9 +23,9 @@ ENV NODE_OPTIONS=--disable-warning=ExperimentalWarning
 ENV LISTEN_HOST=0.0.0.0
 ENV UI_PEER_CHECK=off
 RUN mkdir -p /data && chown node:node /data
-# Node 22 ships npm 10, which ignores `min-release-age` (.npmrc). Pin npm 11.
+# Node 22 ships npm 10, which ignores `min-release-age` (.npmrc). Pin npm 12.
 # npm-pin: npm
-ARG NPM_VERSION=11.21.3
+ARG NPM_VERSION=12.2.3
 RUN npm install -g npm@${NPM_VERSION} && npm cache clean --force
 
 # --- dev: all deps, tsx watch; source is synced in by `docker compose watch`

@@ -20,7 +20,7 @@ The dashboard (web app, `supabase/migrations/`, hosting) is a separate repositor
 
 Everything that gets installed has an exact version. Never `latest`, `^`, `~`, `*`, a major-only tag or an unpinned `curl | sh`. New versions are used only after a **7-day quarantine**.
 
-- npm: `.npmrc` has `save-exact`, `min-release-age=7`, `engine-strict`, `strict-allow-scripts`. Needs npm >= 11.10 (`engines.npm`); images and CI install npm 11 at a pinned version. Install with `npm ci`; add a dep as `npm install <pkg>@<exact version>` published >= 7 days ago.
+- npm: `.npmrc` has `save-exact`, `min-release-age=7`, `engine-strict`, `strict-allow-scripts`. Needs npm >= 11.10 (`engines.npm`); images and CI install npm 12 at a pinned version. Install with `npm ci`; add a dep as `npm install <pkg>@<exact version>` published >= 7 days ago.
 - Dependency install scripts run only if listed in `allowScripts` (package.json, pinned `pkg@version`). Review the script before `npm install-scripts approve <pkg>`.
 - `make deps-check` (`scripts/check-deps.mjs`, also in CI) must pass.
 - Docker images: `name:<exact tag>@sha256:<digest>`. GitHub Actions by commit SHA with a `# vX.Y.Z` comment. A pinned npm package outside package.json gets a `# npm-pin: <name>` comment on the line above.
