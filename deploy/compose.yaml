@@ -14,7 +14,7 @@
 #   ECOFLOW_IMAGE_REPO=ghcr.io/<you>/<repo>   (the only image the updater may install)
 name: ecoflow-exporter
 
-x-image: &image ${ECOFLOW_EXPORTER_IMAGE:-ghcr.io/energy-monitor-hub/exporter:v0.4.2@sha256:03131ed26ce6c1290b2e864cd1dd0d648b7f8db36c82e1dc585846a7425fddee}
+x-image: &image ${ECOFLOW_EXPORTER_IMAGE:-ghcr.io/energy-monitor-hub/exporter:v0.4.3@sha256:63b8a18b6720a4c680375e0a786676b253456dbd4f1eb7660ed4f6b3138be083}
 
 services:
   exporter:
