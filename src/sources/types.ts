@@ -95,6 +95,8 @@ export interface DevicePlugin<C extends DeviceCredentials = DeviceCredentials> {
   readonly id: string;
   /** Brand id: `devices.vendor`, decoder pack match, model census. */
   readonly vendor: string;
+  /** The brand as people write it. */
+  readonly brand: string;
   /** Setup page: card title, form and texts. */
   readonly setup: {
     title: Texts;

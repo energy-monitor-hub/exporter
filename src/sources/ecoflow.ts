@@ -118,6 +118,7 @@ const auth = (c: EcoflowCredentials) => ({ username: c.username, password: c.pas
 export const ecoflowPlugin = definePlugin<EcoflowCredentials>({
   id: 'ecoflow-mqtt',
   vendor: 'ecoflow',
+  brand: 'EcoFlow',
   setup: {
     title: { en: 'EcoFlow account', uk: 'Акаунт EcoFlow' },
     hint: { en: 'Enter your EcoFlow app account and the station to read.', uk: 'Введи акаунт застосунку EcoFlow і станцію, яку читати.' },

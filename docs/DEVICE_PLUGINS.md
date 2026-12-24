@@ -42,6 +42,7 @@ DevicePlugin (src/sources/<plugin>.ts)
 interface DevicePlugin<C extends { sn: string }> {
   id: string;            // 'ecoflow-mqtt'; SOURCE, stored with the credentials
   vendor: string;        // 'ecoflow'; devices.vendor, decoder packs, census
+  brand: string;         // 'EcoFlow', on the status page
   setup: { title; hint; privacy; fields: FormField[]; envVars: string[] }; // en + uk texts
   credentials: ZodType<C>;
   fromEnv(env): C[];                      // stations from .env, empty unless all variables are set

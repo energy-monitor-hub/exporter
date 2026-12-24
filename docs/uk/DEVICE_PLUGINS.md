@@ -44,6 +44,7 @@ DevicePlugin (src/sources/<plugin>.ts)
 interface DevicePlugin<C extends { sn: string }> {
   id: string;            // 'ecoflow-mqtt'; SOURCE, зберігається з обліковими даними
   vendor: string;        // 'ecoflow'; devices.vendor, пакети декодерів, перепис
+  brand: string;         // 'EcoFlow', на сторінці стану
   setup: { title; hint; privacy; fields: FormField[]; envVars: string[] }; // тексти en + uk
   credentials: ZodType<C>;
   fromEnv(env): C[];                      // станції з .env; порожньо, якщо задано не всі змінні

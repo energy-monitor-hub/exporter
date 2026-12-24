@@ -83,7 +83,7 @@ The dashboard's **Exporters** page (`/exporters`) has the steps with this instan
 
    Without Docker, install the single-file binary from the GitHub release instead ([docs/NATIVE.md](docs/NATIVE.md)).
 2. Open the status page **http://127.0.0.1:9101/** on that machine, press **Log in**, sign in to the dashboard and approve the request.
-3. On the same page, fill in the **EcoFlow account** card (app e-mail and password, station serial number). Data starts flowing.
+3. On the same page, fill in the **Accounts and stations** card (EcoFlow app e-mail and password, station serial number). Data starts flowing.
 
 Everything the exporter keeps lives in the one `/data` volume: the write queue, the login token, the encrypted EcoFlow credentials (the key stays in Supabase), the dashboard's last `exporter.json` and cached decoder packs.
 
@@ -126,8 +126,9 @@ A device appears in `devices` on its first write (RPC `ensure_device`, up to 10 
 Instead of putting `ECOFLOW_USERNAME`, `ECOFLOW_PASSWORD` and `DEVICE_SN` in `.env`, you can enter them on the status page (below). Leave them out of `.env`, start the exporter, open **http://127.0.0.1:9101/**:
 
 1. **Log in** (the Supabase login above). The form needs it: the encryption key is kept with this exporter's login.
-2. Fill in the **EcoFlow account** card: the app account's e-mail and password, the station's serial number, the server (EU accounts can pick `api-e`). "Check and save" signs in to EcoFlow first and stores nothing if that fails.
+2. Fill in the **Accounts and stations** card: the app account's e-mail and password, the station's serial number, the server (EU accounts can pick `api-e`). "Check and save" signs in to EcoFlow first and stores nothing if that fails.
 3. The exporter connects to the station right away. After a restart it logs in to Supabase, fetches the key, decrypts the file and connects, with nothing to type.
+4. More stations: **Add station** in the account's block takes the serial number only; **Add another account** takes a station of another EcoFlow account. **Remove** stops reading one station, what it has written stays.
 
 How it is protected:
 
@@ -145,9 +146,10 @@ Credentials in `.env` still work and win over the page (it then shows them as "F
 
 The exporter serves a simple status page itself: **http://127.0.0.1:9101/** (the same port as `/healthz`; in Docker it is published on `127.0.0.1` only). It shows:
 
-- the connection to the station (MQTT), the last message and sample, a "Reconnect" button;
+- the accounts and their stations, each account's connection and a "Reconnect" button (shared by its stations);
+- with several stations, a card for each one (state, charge, input/output, grid); the one you press is shown in detail below: connection, last message and sample, grid, values, outages, "Help support your model";
 - the Supabase login state (`ok` / not done / revoked / error) and a "Log in" button: the same OAuth authorization as `login` above, without a terminal. The browser comes back to `http://127.0.0.1:9101/callback`; if it didn't (the page is open from another machine), paste the address it stopped at into the field on the page;
-- the write queue (how many rows are waiting, the last error), the grid and an open outage;
+- the write queue (how many rows are waiting, the last error), the version and updates;
 - the latest values (charge, input/output, AC, packs and cells) and a few recent outages from Supabase.
 
 The page is plain HTML + JS in `src/ui/` (no build, no dependencies), with data from `GET /api/status`. Its colors, type and spacing come from the shared design tokens (`src/ui/tokens.css`, [docs/DESIGN.md](docs/DESIGN.md)). The UI is in English; the "UK" button switches it to Ukrainian. Logging in from the page registers a separate OAuth client (a different redirect address than `login` on `:9102`), so the dashboard's "Exporters" page may show one more row; you can revoke the old one.

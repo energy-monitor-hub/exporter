@@ -22,13 +22,34 @@ const STRINGS = {
     hintSetupEnv: 'The credentials come from .env ({0}). Remove them there to set them up here instead.',
     hintSetupNeedLogin: 'Log in below first: the encryption key is kept with your exporter login.',
     hintSetupLocked: 'Stored encrypted. They open after the Supabase login: {0}',
-    hintSetupReady: 'Stored encrypted on this computer; station {0}. To change them, forget and enter them again.',
+    accounts: 'Accounts and stations',
+    account_one: '{0} account',
+    account_other: '{0} accounts',
+    station_one: '{0} station',
+    station_other: '{0} stations',
+    station: 'Station',
+    stationsShown: 'Station shown below',
+    rejected: 'Login refused',
+    rejectedHint: '{0} did not accept the password. The exporter no longer tries to log in, so that the account does not get blocked. Other accounts keep working.',
+    newPassword: 'New password',
+    addStation: 'Add station',
+    addStationHint: 'No password needed again: the station uses the account’s existing connection.',
+    addAccount: 'Add another account',
+    otherAccount: 'Another account',
+    add: 'Add',
+    cancel: 'Cancel',
+    remove: 'Remove',
+    removeLabel: 'Remove station {0}',
+    removeConfirm: 'Stop reading station {0}? What it has already written stays on the dashboard.',
+    removed: 'Station removed.',
+    exporter: 'Exporter',
+    exporterHint: 'Shared by all stations: version, updates, decoders.',
     hintSetupError: 'The stored credentials cannot be opened ({0}). Forget them and enter them again.',
     setupSave: 'Check and save',
     setupSaving: 'Checking…',
     setupSaved: 'Saved. Connecting to the station.',
-    setupForget: 'Forget credentials',
-    setupForgetConfirm: 'Forget the device credentials on this exporter? It stops reading the station until you enter them again.',
+    setupForget: 'Forget all credentials',
+    setupForgetConfirm: 'Forget the credentials of every account on this exporter? It stops reading all stations until you enter them again.',
     setupForgotten: 'Credentials deleted.',
     setupFailed: 'Not saved: {0}',
     noDevice: 'No station yet',
@@ -186,13 +207,36 @@ const STRINGS = {
     hintSetupEnv: 'Облікові дані беруться з .env ({0}). Прибери їх звідти, щоб налаштувати тут.',
     hintSetupNeedLogin: 'Спершу увійди нижче: ключ шифрування зберігається разом із входом експортера.',
     hintSetupLocked: 'Збережено зашифрованими. Відкриються після входу в Supabase: {0}',
-    hintSetupReady: 'Збережено зашифрованими на цьому комп’ютері; станція {0}. Щоб змінити, забудь і введи знову.',
+    accounts: 'Акаунти і станції',
+    account_one: '{0} акаунт',
+    account_few: '{0} акаунти',
+    account_other: '{0} акаунтів',
+    station_one: '{0} станція',
+    station_few: '{0} станції',
+    station_other: '{0} станцій',
+    station: 'Станція',
+    stationsShown: 'Станція, яку показано нижче',
+    rejected: 'Вхід відхилено',
+    rejectedHint: '{0} не прийняв пароль. Експортер більше не пробує входити, щоб акаунт не заблокували. Інші акаунти працюють далі.',
+    newPassword: 'Новий пароль',
+    addStation: 'Додати станцію',
+    addStationHint: 'Пароль вдруге не потрібен: станція піде через те саме з’єднання акаунта.',
+    addAccount: 'Додати інший акаунт',
+    otherAccount: 'Інший акаунт',
+    add: 'Додати',
+    cancel: 'Скасувати',
+    remove: 'Прибрати',
+    removeLabel: 'Прибрати станцію {0}',
+    removeConfirm: 'Більше не читати станцію {0}? Уже записані дані лишаться на дашборді.',
+    removed: 'Станцію прибрано.',
+    exporter: 'Експортер',
+    exporterHint: 'Спільне для всіх станцій: версія, оновлення, декодери.',
     hintSetupError: 'Збережені дані не відкриваються ({0}). Забудь їх і введи знову.',
     setupSave: 'Перевірити і зберегти',
     setupSaving: 'Перевіряю…',
     setupSaved: 'Збережено. Підключаюся до станції.',
-    setupForget: 'Забути облікові дані',
-    setupForgetConfirm: 'Забути облікові дані пристрою на цьому експортері? Він перестане читати станцію, доки не введеш їх знову.',
+    setupForget: 'Забути всі облікові дані',
+    setupForgetConfirm: 'Забути дані всіх акаунтів на цьому експортері? Він перестане читати всі станції, доки не введеш їх знову.',
     setupForgotten: 'Облікові дані видалено.',
     setupFailed: 'Не збережено: {0}',
     noDevice: 'Станції ще немає',
@@ -377,6 +421,12 @@ const t = (key, ...args) => {
   return args.reduce((acc, a, i) => acc.replace(`{${i}}`, String(a)), s);
 };
 
+/** "2 stations": the word's form follows the number. */
+const count = (word, n) => {
+  const form = new Intl.PluralRules(lang).select(n);
+  return t(STRINGS[lang][`${word}_${form}`] ? `${word}_${form}` : `${word}_other`, n);
+};
+
 function applyStrings() {
   document.documentElement.lang = lang;
   document.title = t('title');
@@ -438,20 +488,91 @@ function tile(label, value, unit) {
   return div;
 }
 
+/** Station whose details the page shows; the first one until another is picked. */
+let selected;
+const current = () => last?.stations.find((x) => x.id === selected) ?? last?.stations[0];
+const stationName = (x) => `${x.model} ${x.sn}`;
+
+function stationState(x, now) {
+  if (x.error || !x.connected) return ['bad', 'disconnected'];
+  const silentMs = x.lastMessageAt ? now - Date.parse(x.lastMessageAt) : Infinity;
+  return silentMs > 3 * 60_000 ? ['warn', 'stale'] : ['ok', 'connected'];
+}
+
+/** The grid flag is only as fresh as the last message. */
+const gridOf = (x, now) => (x && stationState(x, now)[0] === 'ok' ? x.grid.present : null);
+const gridText = (g) => t(g === true ? 'present' : g === false ? 'absent' : 'unknown');
+
+function subtitle(s) {
+  const [first, ...rest] = s.stations;
+  if (!first) return t('noDevice');
+  if (rest.length === 0) return [first.vendor, first.model, first.sn].filter(Boolean).join(' · ');
+  const { accounts } = s.setup;
+  const brands = [...new Set(accounts.map((a) => a.brand))];
+  return `${count('station', s.stations.length)} · ${count('account', accounts.length)} ${brands.join(', ')}`;
+}
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function renderStations(s, now) {
+  const box = $('stations');
+  box.hidden = s.stations.length < 2;
+  box.setAttribute('aria-label', t('stationsShown'));
+  const shown = current();
+  const focused = document.activeElement?.dataset.station;
+  box.replaceChildren(
+    ...(box.hidden ? [] : s.stations).map((x) => {
+      const [cls, text] = stationState(x, now);
+      const r = x.reading;
+      const watts = (v) => (v === null || v === undefined ? '—' : `${num(v)} W`);
+      const card = el(
+        'button',
+        { type: 'button', className: 'station' },
+        el('span', { className: 'station-head' }, el('strong', { textContent: x.model }), el('span', { className: `badge ${cls}`, textContent: t(text) })),
+        el('span', { className: 'muted small', textContent: `${x.sn} · ${ago(x.lastMessageAt, now)}` }),
+        el(
+          'span',
+          { className: 'station-values' },
+          el('strong', { textContent: r?.socPct == null ? '—' : `${num(r.socPct)} %` }),
+          el('span', { textContent: `${t('watts_in')} ${watts(r?.wattsIn)}` }),
+          el('span', { textContent: `${t('watts_out')} ${watts(r?.wattsOut)}` }),
+        ),
+        el('span', { className: 'muted small', textContent: `${t('grid')}: ${gridText(gridOf(x, now))}` }),
+      );
+      card.dataset.station = x.id;
+      card.setAttribute('aria-pressed', String(x === shown));
+      card.addEventListener('click', () => {
+        selected = x.id;
+        disc = undefined;
+        render(last);
+        void refreshDiscovery();
+      });
+      return card;
+    }),
+  );
+  if (focused) box.querySelector(`[data-station="${focused}"]`)?.focus();
+}
+
 function render(s) {
   const now = Date.parse(s.now);
-  const d = s.device;
-  $('device').textContent = d ? [d.vendor, d.model, d.sn].filter(Boolean).join(' · ') : t('noDevice');
+  const x = current();
+  $('device').textContent = subtitle(s);
   renderSetup(s);
+  renderStations(s, now);
   $('updated').textContent = t('updated', new Date().toLocaleTimeString(locale()));
 
   // device connection
-  const silentMs = s.source.lastMessageAt ? now - Date.parse(s.source.lastMessageAt) : Infinity;
-  if (!s.source.connected) badge($('source-badge'), 'bad', t('disconnected'));
-  else if (silentMs > 3 * 60_000) badge($('source-badge'), 'warn', t('stale'));
-  else badge($('source-badge'), 'ok', t('connected'));
-  $('last-message').textContent = ago(s.source.lastMessageAt, now);
-  $('last-sample').textContent = ago(s.sampling.lastSampleAt, now);
+  const [cls, text] = x ? stationState(x, now) : ['idle', 'disconnected'];
+  badge($('source-badge'), cls, t(text));
+  $('station-name').replaceChildren(...(x ? [`${x.model} `, el('span', { className: 'nowrap', textContent: x.sn })] : ['—']));
+  $('values-station').textContent = $('outages-station').textContent = x && s.stations.length > 1 ? stationName(x) : '';
+  $('last-message').textContent = ago(x?.lastMessageAt, now);
+  $('last-sample').textContent = ago(x?.lastSampleAt, now);
+  $('decoder').textContent = !x ? '—' : x.decoder ? t('decoderPack', x.decoder) : t('decoderBuiltin');
   $('uptime').textContent = duration(now - Date.parse(s.startedAt));
   renderDecoders(s.decoders, now);
   renderUpdates(s.updates, now);
@@ -459,6 +580,8 @@ function render(s) {
 
   // login
   const state = s.db.configured ? (s.auth?.state ?? 'logged-out') : 'not-configured';
+  // Nothing works without the login, so until then it stands right below the accounts.
+  $('auth-card').classList.toggle('needed', state !== 'ok');
   const authView = {
     ok: ['ok', 'ok', 'hintOk'],
     'logged-out': ['idle', 'loggedOut', 'hintLoggedOut'],
@@ -486,10 +609,10 @@ function render(s) {
   setError($('queue-error'), q.lastError);
 
   // grid
-  const g = s.grid.present;
-  badge($('grid-badge'), g === true ? 'ok' : g === false ? 'bad' : 'idle', t(g === true ? 'present' : g === false ? 'absent' : 'unknown'));
-  const since = s.grid.openOutageSince;
-  const latest = s.grid.openOutageSinceLatest;
+  const g = gridOf(x, now);
+  badge($('grid-badge'), g === true ? 'ok' : g === false ? 'bad' : 'idle', gridText(g));
+  const since = x?.grid.openOutageSince;
+  const latest = x?.grid.openOutageSinceLatest;
   $('outage-since').textContent = since ? (latest ? `${time(since)} – ${time(latest)}` : time(since)) : '—';
   $('outage-since').title = latest ? t('approx') : '';
   $('outage-for').textContent = !since
@@ -499,9 +622,9 @@ function render(s) {
       : duration(now - Date.parse(since));
 
   // latest values
-  const r = s.reading;
-  $('no-values').hidden = r !== null;
-  $('packs').hidden = r === null || r.packs.length === 0;
+  const r = x?.reading;
+  $('no-values').hidden = Boolean(r);
+  $('packs').hidden = !r || r.packs.length === 0;
   $('tiles').replaceChildren(
     ...(r
       ? [
@@ -532,7 +655,7 @@ function render(s) {
   );
 
   // outages
-  const o = s.outages;
+  const o = x?.outages;
   const rows = o?.rows ?? [];
   $('outages').hidden = rows.length === 0;
   $('outages').tBodies[0].replaceChildren(
@@ -553,7 +676,7 @@ function render(s) {
       return tr;
     }),
   );
-  $('outages-note').textContent = !o ? t('outagesNeedLogin') : o.error ? t('outagesError', o.error) : rows.length === 0 ? t('noOutages') : '';
+  $('outages-note').textContent = !x ? t('noDevice') : !o ? t('outagesNeedLogin') : o.error ? t('outagesError', o.error) : rows.length === 0 ? t('noOutages') : '';
 }
 
 let updateBanner = '';
@@ -620,7 +743,6 @@ function renderUpdates(u, now) {
 
 function renderDecoders(d, now) {
   if (!d) return;
-  $('decoder').textContent = d.active ? t('decoderPack', d.active) : t('decoderBuiltin');
   const notes = [];
   if (d.mode === 'off') notes.push(t('decoderOff'));
   else if (!d.configured) notes.push(t('decoderNotConfigured'));
@@ -650,68 +772,230 @@ function renderDestinations(d) {
 /** Text in the page's language from a device plugin's `{ en, uk }`. */
 const tx = (texts) => (texts ? (texts[lang] ?? texts.en ?? '') : '');
 
+/** One labelled input per plugin field (src/sources/). */
+function fieldInput(f, labelText = tx(f.label)) {
+  let input;
+  if (f.kind === 'select') {
+    input = el('select', {}, ...(f.options ?? []).map((o) => el('option', { value: o.value, textContent: o.label })));
+  } else {
+    input = el('input', { type: f.kind });
+    if (f.kind === 'text') input.spellcheck = false;
+    if (f.pattern) input.pattern = f.pattern;
+  }
+  input.name = f.name;
+  input.dataset.field = f.name;
+  if (f.required) input.required = true;
+  if (f.maxLength) input.maxLength = f.maxLength;
+  if (f.autocomplete) input.autocomplete = f.autocomplete;
+  return el('label', {}, el('span', { textContent: labelText }), input);
+}
+
+/** Every field by name; empty ones are left out (optional fields), the server's schema checks the rest. */
+function fieldValues(box) {
+  const body = {};
+  for (const input of box.querySelectorAll('[data-field]')) {
+    const v = input.type === 'password' ? input.value : input.value.trim();
+    if (v !== '') body[input.dataset.field] = v;
+  }
+  return body;
+}
+
+async function saveCredentials(btn, body) {
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = t('setupSaving');
+  setError($('setup-error'), '');
+  try {
+    await post('/api/credentials', body);
+    adding = undefined;
+    inlineForms.clear();
+    showBanner(t('setupSaved'));
+    return true;
+  } catch (err) {
+    setError($('setup-error'), t('setupFailed', err.message));
+    return false;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+    void refresh();
+  }
+}
+
 /** `device|lang` the form was last built for: rebuilt only when that changes, so typing survives refreshes. */
 let setupFormKey = '';
 
-/** Builds the setup form from the device plugin's fields (src/sources/), keeping what was typed. */
+/** Builds the setup form from the device plugin's fields, keeping what was typed. */
 function renderSetupForm(form) {
   const key = `${form.device}|${lang}`;
   if (key === setupFormKey) return;
   setupFormKey = key;
   const box = $('setup-fields');
   const typed = {};
-  for (const el of box.querySelectorAll('input, select')) if (el.type !== 'password') typed[el.name] = el.value;
-  box.replaceChildren();
-  for (const f of form.fields) {
-    const label = document.createElement('label');
-    const span = document.createElement('span');
-    span.textContent = tx(f.label);
-    let input;
-    if (f.kind === 'select') {
-      input = document.createElement('select');
-      for (const o of f.options ?? []) {
-        const opt = document.createElement('option');
-        opt.value = o.value;
-        opt.textContent = o.label;
-        input.append(opt);
-      }
-    } else {
-      input = document.createElement('input');
-      input.type = f.kind;
-      if (f.kind === 'text') input.spellcheck = false;
-      if (f.pattern) input.pattern = f.pattern;
-    }
-    input.name = f.name;
-    input.dataset.field = f.name;
-    if (f.required) input.required = true;
-    if (f.maxLength) input.maxLength = f.maxLength;
-    if (f.autocomplete) input.autocomplete = f.autocomplete;
-    if (typed[f.name] !== undefined) input.value = typed[f.name];
-    label.append(span, input);
-    box.append(label);
+  for (const input of box.querySelectorAll('input, select')) if (input.type !== 'password') typed[input.name] = input.value;
+  box.replaceChildren(...form.fields.map((f) => fieldInput(f)));
+  for (const [name, value] of Object.entries(typed)) {
+    const input = box.querySelector(`[data-field="${name}"]`);
+    if (input) input.value = value;
   }
 }
 
-function renderSetup(s) {
-  const st = s.setup ?? { state: 'env', canEdit: false };
-  const form = st.form;
-  if (form) {
-    $('setup-title').textContent = tx(form.title);
-    $('setup-privacy').textContent = tx(form.privacy);
-    renderSetupForm(form);
+/** What is being added: an account's id (one more station), 'account' (a new one), or nothing. */
+let adding;
+/** Open one-line forms by purpose: the same nodes are put back when the list is rebuilt. */
+const inlineForms = new Map();
+
+function inlineForm(key, build) {
+  const id = `${key}|${lang}`;
+  if (!inlineForms.has(id)) inlineForms.set(id, build());
+  return inlineForms.get(id);
+}
+
+function stationForm(account, form) {
+  const save = el('button', { type: 'submit', className: 'primary', textContent: t('add') });
+  const cancel = el('button', { type: 'button', textContent: t('cancel') });
+  const box = el('form', { className: 'inline-form' }, ...form.fields.filter((f) => f.perStation).map((f) => fieldInput(f)), save, cancel);
+  cancel.addEventListener('click', () => openAdding(undefined));
+  box.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void saveCredentials(save, { account: account.id, ...fieldValues(box) });
+  });
+  return box;
+}
+
+function passwordForm(account, form) {
+  const save = el('button', { type: 'submit', className: 'primary', textContent: t('setupSave') });
+  const fields = form.fields.filter((f) => f.kind === 'password' && !f.perStation);
+  const box = el('form', { className: 'inline-form' }, ...fields.map((f) => fieldInput(f, t('newPassword'))), save);
+  box.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void saveCredentials(save, { account: account.id, ...fieldValues(box) }).then((ok) => ok && box.reset());
+  });
+  return box;
+}
+
+function openAdding(what) {
+  adding = what;
+  setError($('setup-error'), '');
+  if (what === undefined) inlineForms.clear();
+  render(last);
+  if (what === 'account') $('setup-fields').querySelector('input')?.focus();
+  else if (what) $('accounts').querySelector('.inline-form input')?.focus();
+}
+
+async function removeStation(station) {
+  if (!window.confirm(t('removeConfirm', station.sn))) return;
+  try {
+    await post('/api/credentials/remove', { station: station.id });
+    showBanner(t('removed'));
+  } catch (err) {
+    showBanner(err.message, true);
   }
+  void refresh();
+}
+
+async function reconnect(btn, station) {
+  btn.disabled = true;
+  btn.textContent = t('reconnecting');
+  try {
+    await post('/api/reconnect', { station });
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+  setTimeout(() => {
+    btn.disabled = false;
+    btn.textContent = t('reconnect');
+    void refresh();
+  }, 3000);
+}
+
+function accountBlock(account, live, st) {
+  const refused = live.some((x) => x.error);
+  const connected = live.some((x) => x.connected);
+  const [cls, text] = refused ? ['bad', 'rejected'] : connected ? ['ok', 'connected'] : ['warn', 'disconnected'];
+  const block = el(
+    'div',
+    { className: 'account' },
+    el(
+      'div',
+      { className: 'account-head' },
+      el('strong', { textContent: `${account.brand} · ${account.label}` }),
+      el('span', { className: `badge ${cls}`, textContent: t(text) }),
+    ),
+  );
+  if (refused) {
+    block.append(el('p', { className: 'error small', textContent: t('rejectedHint', account.brand), title: live.find((x) => x.error).error }));
+    if (st.canEdit) block.append(inlineForm(`password:${account.id}`, () => passwordForm(account, st.form)));
+  }
+  for (const station of account.stations) {
+    const model = live.find((x) => x.id === station.id)?.model ?? '';
+    const row = el('div', { className: 'account-station' }, el('span', {}, `${model} `, el('span', { className: 'muted small', textContent: station.sn })));
+    if (st.canEdit) {
+      const btn = el('button', { type: 'button', className: 'ghost', textContent: t('remove') });
+      btn.setAttribute('aria-label', t('removeLabel', station.sn));
+      btn.addEventListener('click', () => void removeStation(station));
+      row.append(btn);
+    }
+    block.append(row);
+  }
+  if (refused) return block;
+  if (adding === account.id && st.canEdit) {
+    block.append(
+      inlineForm(`station:${account.id}`, () => stationForm(account, st.form)),
+      el('p', { className: 'muted small', textContent: t('addStationHint') }),
+    );
+    return block;
+  }
+  const again = el('button', { type: 'button', textContent: t('reconnect') });
+  again.addEventListener('click', () => void reconnect(again, account.stations[0].id));
+  const actions = el('div', { className: 'actions' });
+  if (st.canEdit) {
+    const add = el('button', { type: 'button', textContent: t('addStation') });
+    add.addEventListener('click', () => openAdding(account.id));
+    actions.append(add);
+  }
+  actions.append(again);
+  block.append(actions);
+  return block;
+}
+
+let accountsKey = '';
+
+/** Rebuilt only when something in it changed, so typing and focus survive the refreshes. */
+function renderAccounts(s) {
+  const st = s.setup;
+  const live = (account) => account.stations.map((x) => s.stations.find((y) => y.id === x.id)).filter(Boolean);
+  const key = JSON.stringify([lang, adding, st.canEdit, st.accounts, st.accounts.map((a) => live(a).map((x) => [x.model, x.connected, x.error]))]);
+  if (key === accountsKey) return;
+  accountsKey = key;
+  const focused = document.activeElement;
+  $('accounts').replaceChildren(...st.accounts.map((a) => accountBlock(a, live(a), st)));
+  if (focused?.dataset.field && $('accounts').contains(focused)) focused.focus();
+}
+
+function renderSetup(s) {
+  const st = s.setup;
+  const { form } = st;
   const view = {
-    env: ['idle', 'setupEnv', t('hintSetupEnv', form?.envVars.join(', ') ?? '')],
-    'needs-setup': ['warn', 'setupNeeded', st.canEdit ? tx(form?.hint) : t('hintSetupNeedLogin')],
+    env: ['idle', 'setupEnv', t('hintSetupEnv', form.envVars.join(', '))],
+    'needs-setup': ['warn', 'setupNeeded', st.canEdit ? tx(form.hint) : t('hintSetupNeedLogin')],
     locked: ['warn', 'setupLocked', t('hintSetupLocked', st.reason ?? '')],
-    ready: ['ok', 'setupReady', t('hintSetupReady', st.sn ?? '')],
+    ready: ['ok', 'setupReady', ''],
     error: ['bad', 'setupError', t('hintSetupError', st.reason ?? '')],
   }[st.state];
   badge($('setup-badge'), view[0], t(view[1]));
   $('setup-hint').textContent = view[2];
-  // The form only while there is nothing stored and the key can be fetched (logged in).
-  $('setup-form').hidden = !(st.state === 'needs-setup' && st.canEdit);
-  $('setup-forget-row').hidden = !(st.state === 'ready' || st.state === 'error' || st.state === 'locked');
+  renderAccounts(s);
+  const first = st.state === 'needs-setup';
+  const another = st.state === 'ready' && adding === 'account';
+  $('setup-title').textContent = another ? t('otherAccount') : tx(form.title);
+  $('setup-privacy').textContent = tx(form.privacy);
+  renderSetupForm(form);
+  // The key that encrypts the credentials comes with the login.
+  $('setup-form').hidden = !(st.canEdit && (first || another));
+  $('setup-cancel').hidden = !another;
+  $('setup-other').hidden = !(st.canEdit && st.state === 'ready' && !another);
+  $('setup-forget').hidden = !['ready', 'error', 'locked'].includes(st.state);
+  $('setup-actions').hidden = $('setup-other').hidden && $('setup-forget').hidden;
 }
 
 function showBanner(text, bad) {
@@ -745,7 +1029,7 @@ async function refresh() {
     offline = true;
     showBanner(t(updating ? 'updateRestarting' : 'offline'), !updating);
   }
-  void refreshDiscovery();
+  await refreshDiscovery();
 }
 
 $('lang').addEventListener('click', () => {
@@ -770,22 +1054,6 @@ $('theme').addEventListener('click', () => {
   }
   applyTheme();
   applyStrings();
-});
-
-$('reconnect').addEventListener('click', async (e) => {
-  const btn = e.currentTarget;
-  btn.disabled = true;
-  btn.textContent = t('reconnecting');
-  try {
-    await post('/api/reconnect');
-  } catch (err) {
-    showBanner(err.message, true);
-  }
-  setTimeout(() => {
-    btn.disabled = false;
-    btn.textContent = t('reconnect');
-    void refresh();
-  }, 3000);
 });
 
 $('login').addEventListener('click', async (e) => {
@@ -819,28 +1087,11 @@ $('paste').addEventListener('submit', async (e) => {
 
 $('setup-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const btn = $('setup-save');
-  btn.disabled = true;
-  btn.textContent = t('setupSaving');
-  setError($('setup-error'), '');
-  try {
-    // Every field by name; empty ones are left out (optional fields), the server's schema checks the rest.
-    const body = {};
-    for (const el of $('setup-fields').querySelectorAll('[data-field]')) {
-      const v = el.type === 'password' ? el.value : el.value.trim();
-      if (v !== '') body[el.dataset.field] = v;
-    }
-    await post('/api/credentials', body);
-    for (const el of $('setup-fields').querySelectorAll('input[type="password"]')) el.value = '';
-    showBanner(t('setupSaved'));
-  } catch (err) {
-    setError($('setup-error'), t('setupFailed', err.message));
-  } finally {
-    btn.disabled = false;
-    btn.textContent = t('setupSave');
-    void refresh();
-  }
+  if (!(await saveCredentials($('setup-save'), fieldValues($('setup-fields'))))) return;
+  $('setup-form').reset();
 });
+$('setup-other').addEventListener('click', () => openAdding('account'));
+$('setup-cancel').addEventListener('click', () => openAdding(undefined));
 
 $('setup-forget').addEventListener('click', async () => {
   if (!window.confirm(t('setupForgetConfirm'))) return;
@@ -855,7 +1106,8 @@ $('setup-forget').addEventListener('click', async () => {
 
 let disc;
 function renderDiscovery(d) {
-  if (!d) return;
+  $('disc-card').hidden = !d?.texts;
+  if (!d?.texts) return;
   disc = d;
   const share = d.decodedShare === null ? '—' : `${Math.round(d.decodedShare * 100)}%`;
   if (!d.available) {
@@ -912,8 +1164,10 @@ function renderDiscovery(d) {
 
 async function refreshDiscovery() {
   try {
-    const res = await fetch('/api/discovery', { cache: 'no-store' });
-    if (res.ok) renderDiscovery(await res.json());
+    const station = current()?.id;
+    const res = await fetch(`/api/discovery${station ? `?station=${station}` : ''}`, { cache: 'no-store' });
+    const d = await res.json();
+    if (res.ok && station === current()?.id) renderDiscovery(d);
   } catch {
     // the main refresh shows "offline"
   }
@@ -923,7 +1177,7 @@ async function discAction(action, body, btn) {
   if (btn) btn.disabled = true;
   setError($('disc-error'), '');
   try {
-    return await post(`/api/discovery/${action}`, body);
+    return await post(`/api/discovery/${action}`, { station: current()?.id, ...body });
   } catch (err) {
     setError($('disc-error'), err.message);
   } finally {

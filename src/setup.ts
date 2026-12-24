@@ -33,6 +33,7 @@ export interface SetupStatus {
 /** Ids are random and last until the exporter restarts. */
 export interface SetupAccount {
   id: string;
+  brand: string;
   /** Masked, e.g. `m…@example.org`. */
   label: string;
   stations: { id: string; sn: string }[];
@@ -300,7 +301,7 @@ export class CredentialSetup {
     const accounts = new Map<string, SetupAccount>();
     for (const { id, setup } of this.entries) {
       const accountId = this.accountId(setup);
-      const account = accounts.get(accountId) ?? { id: accountId, label: setup.plugin.accountLabel(setup.credentials), stations: [] };
+      const account = accounts.get(accountId) ?? { id: accountId, brand: setup.plugin.brand, label: setup.plugin.accountLabel(setup.credentials), stations: [] };
       account.stations.push({ id, sn: maskSn(setup.credentials.sn) });
       accounts.set(accountId, account);
     }
