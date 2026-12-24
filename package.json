@@ -26,19 +26,19 @@
   "dependencies": {
     "@sigstore/bundle": "5.0.1",
     "@sigstore/protobuf-specs": "0.5.2",
-    "@sigstore/tuf": "5.0.1",
-    "@sigstore/verify": "4.1.4",
-    "@supabase/supabase-js": "2.119.2",
+    "@sigstore/tuf": "5.0.2",
+    "@sigstore/verify": "4.1.5",
+    "@supabase/supabase-js": "2.120.1",
     "dotenv": "18.0.10",
-    "mqtt": "5.16.1",
+    "mqtt": "5.18.0",
     "protobufjs": "8.8.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "esbuild": "0.28.2",
     "postject": "1.0.0-alpha.6",
-    "tsx": "4.23.15",
+    "tsx": "4.23.16",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },
