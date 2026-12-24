@@ -9,7 +9,10 @@ export interface FlusherStatus {
   lastError: string | undefined;
 }
 
-/** Drains the outbox into the sink in order; on failure waits with backoff and retries. */
+/**
+ * Drains the outbox into the sink, each station's rows in order; on failure waits with backoff
+ * and retries. Rows of one station that the database refuses do not hold up the others.
+ */
 export class Flusher {
   private timer: NodeJS.Timeout | undefined;
   private running = false;
@@ -45,18 +48,31 @@ export class Flusher {
     if (this.running) return false;
     this.running = true;
     try {
-      for (;;) {
-        const batch = this.outbox.peek(this.opts.batch ?? 500);
-        if (batch.length === 0) return true;
-        await this.sink.send(batch.map((b) => b.op));
-        this.outbox.remove(batch.map((b) => b.id));
-        this.lastOkAt = new Date();
-        if (this.failures > 0) this.log.info(`db: back online, ${this.outbox.size} rows still queued`);
-        this.failures = 0;
-        this.lastError = undefined;
+      const errors: unknown[] = [];
+      for (const sn of this.outbox.serials()) {
+        try {
+          await this.drain(sn);
+        } catch (err) {
+          errors.push(err);
+        }
       }
+      if (errors.length > 0) throw errors[0];
+      if (this.failures > 0) this.log.info(`db: writing again, ${this.outbox.size} rows still queued`);
+      this.failures = 0;
+      this.lastError = undefined;
+      return this.outbox.size === 0;
     } finally {
       this.running = false;
+    }
+  }
+
+  private async drain(sn: string): Promise<void> {
+    for (;;) {
+      const batch = this.outbox.peek(this.opts.batch ?? 500, sn);
+      if (batch.length === 0) return;
+      await this.sink.send(batch.map((b) => b.op));
+      this.outbox.remove(batch.map((b) => b.id));
+      this.lastOkAt = new Date();
     }
   }
 

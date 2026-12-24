@@ -31,3 +31,7 @@ export function topicKind(topic: string): TopicKind {
   if (topic.endsWith('/set_reply')) return 'set_reply';
   return 'other';
 }
+
+export function topicSn(topic: string): string | undefined {
+  return /^\/app\/(?:device\/property\/([^/]+)$|[^/]+\/([^/]+)\/thing\/)/.exec(topic)?.slice(1).find(Boolean);
+}

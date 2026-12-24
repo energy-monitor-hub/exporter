@@ -10,6 +10,12 @@ export interface Texts {
   uk: string;
 }
 
+/** Small values kept across restarts (the exporter's outbox file). */
+export interface StateStore {
+  getState<T>(key: string): T | undefined;
+  setState(key: string, value: unknown): void;
+}
+
 /**
  * A connection to one device: brings raw payloads in and decodes them with its adapter.
  * Everything vendor-specific (login, transport, protocol) lives behind this interface;
@@ -25,9 +31,10 @@ export interface Source {
   /** How the model census and shared samples read this device's payloads (src/discovery/). */
   readonly discovery?: DiscoveryCodec | undefined;
   onPayload(cb: (payload: Uint8Array, at: Date, topic: string) => void): void;
+  /** Stations of one account may share a connection: starting the second one does not log in again. */
   start(): Promise<void>;
   stop(): Promise<void>;
-  /** Drop the connection and connect again (the status page's "Reconnect" button). */
+  /** Drop the connection and connect again (the status page's "Reconnect" button), for every station that shares it. */
   reconnect(reason: string): void;
   /**
    * Identifiers that must never leave this machine in a shared sample (serial number,
@@ -52,6 +59,8 @@ export interface FormField {
   name: string;
   kind: 'text' | 'email' | 'password' | 'select';
   label: Texts;
+  /** Differs between stations of the same account; the other fields belong to the account. */
+  perStation?: boolean;
   required?: boolean;
   maxLength?: number;
   /** HTML `pattern` (checked again on the server by the plugin's schema). */
@@ -70,6 +79,7 @@ export interface DeviceCredentials {
 export interface SourceContext {
   config: Config;
   logger: Logger;
+  state?: StateStore | undefined;
   /** A decoder pack's adapter (src/packs/); the plugin's built-in code otherwise. */
   adapter?: Source['adapter'] | undefined;
 }
@@ -85,6 +95,8 @@ export interface DevicePlugin<C extends DeviceCredentials = DeviceCredentials> {
   readonly id: string;
   /** Brand id: `devices.vendor`, decoder pack match, model census. */
   readonly vendor: string;
+  /** The brand as people write it. */
+  readonly brand: string;
   /** Setup page: card title, form and texts. */
   readonly setup: {
     title: Texts;
@@ -96,8 +108,12 @@ export interface DevicePlugin<C extends DeviceCredentials = DeviceCredentials> {
   };
   /** Validates the setup form and the decrypted file. */
   readonly credentials: z.ZodType<C>;
-  /** Credentials from .env, if all of them are set (they win over the setup page). */
-  fromEnv(env: NodeJS.ProcessEnv): C | undefined;
+  /** Stations from .env, empty unless every variable is set (they win over the setup page). */
+  fromEnv(env: NodeJS.ProcessEnv): C[];
+  /** Equal for stations of the same account; without the password, so changing it keeps the account. */
+  accountKey(c: C): string;
+  /** The account as the status page shows it, masked. */
+  accountLabel(c: C): string;
   /** Checks the credentials with the device or its cloud before they are stored (throws if wrong). */
   verify(c: C, logger: Logger): Promise<void>;
   /** Model family code of this device, before it has connected. */

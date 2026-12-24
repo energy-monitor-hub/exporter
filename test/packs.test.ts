@@ -160,7 +160,7 @@ describe('PackUpdater', () => {
     const k = keys();
     const dir = mkdtempSync(join(tmpdir(), 'packs-'));
     const { u, asked } = updater(k, published(k), dir);
-    await u.check('ecoflow', 'R651');
+    await u.check([{ vendor: 'ecoflow', productCode: 'R651' }]);
     expect(u.pick('ecoflow', 'R651')?.id).toBe('ecoflow-delta3maxplus');
     expect(asked.every((url) => !url.includes('R651') && !url.includes('?'))).toBe(true);
     // a fresh updater on the same volume works offline from the cache
@@ -173,14 +173,14 @@ describe('PackUpdater', () => {
   it('refuses a rollback to an older index and an expired one', async () => {
     const k = keys();
     const dir = mkdtempSync(join(tmpdir(), 'packs-'));
-    await updater(k, published(k), dir).u.check('ecoflow', 'R651');
+    await updater(k, published(k), dir).u.check([{ vendor: 'ecoflow', productCode: 'R651' }]);
     const old = updater(k, published(k, { sequence: 99 }), dir).u;
     old.loadCached();
-    await old.check('ecoflow', 'R651');
+    await old.check([{ vendor: 'ecoflow', productCode: 'R651' }]);
     expect(old.status().error).toMatch(/older/);
     const expired = updater(k, published(k, { sequence: 200, expires_at: new Date(Date.now() - 1000).toISOString() }), dir).u;
     expired.loadCached();
-    await expired.check('ecoflow', 'R651');
+    await expired.check([{ vendor: 'ecoflow', productCode: 'R651' }]);
     expect(expired.status().error).toMatch(/expired/);
     expect(expired.status().sequence).toBe(100);
   });
@@ -189,7 +189,7 @@ describe('PackUpdater', () => {
     const k = keys();
     const dir = mkdtempSync(join(tmpdir(), 'packs-'));
     const { u } = updater(k, published(k), dir, 'notify');
-    await u.check('ecoflow', 'R651');
+    await u.check([{ vendor: 'ecoflow', productCode: 'R651' }]);
     expect(u.pick('ecoflow', 'R651')).toBeUndefined();
     expect(u.status().available).toEqual([{ id: 'ecoflow-delta3maxplus', version: 1 }]);
   });
@@ -199,7 +199,7 @@ describe('PackUpdater', () => {
     const other = keys();
     const dir = mkdtempSync(join(tmpdir(), 'packs-'));
     const { u } = updater(k, published(other), dir);
-    await u.check('ecoflow', 'R651');
+    await u.check([{ vendor: 'ecoflow', productCode: 'R651' }]);
     expect(u.status().error).toMatch(/signature/);
     expect(u.pick('ecoflow', 'R651')).toBeUndefined();
   });

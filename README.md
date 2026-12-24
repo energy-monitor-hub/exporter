@@ -83,7 +83,7 @@ The dashboard's **Exporters** page (`/exporters`) has the steps with this instan
 
    Without Docker, install the single-file binary from the GitHub release instead ([docs/NATIVE.md](docs/NATIVE.md)).
 2. Open the status page **http://127.0.0.1:9101/** on that machine, press **Log in**, sign in to the dashboard and approve the request.
-3. On the same page, fill in the **EcoFlow account** card (app e-mail and password, station serial number). Data starts flowing.
+3. On the same page, fill in the **Accounts and stations** card (EcoFlow app e-mail and password, station serial number). Data starts flowing.
 
 Everything the exporter keeps lives in the one `/data` volume: the write queue, the login token, the encrypted EcoFlow credentials (the key stays in Supabase), the dashboard's last `exporter.json` and cached decoder packs.
 
@@ -126,8 +126,9 @@ A device appears in `devices` on its first write (RPC `ensure_device`, up to 10 
 Instead of putting `ECOFLOW_USERNAME`, `ECOFLOW_PASSWORD` and `DEVICE_SN` in `.env`, you can enter them on the status page (below). Leave them out of `.env`, start the exporter, open **http://127.0.0.1:9101/**:
 
 1. **Log in** (the Supabase login above). The form needs it: the encryption key is kept with this exporter's login.
-2. Fill in the **EcoFlow account** card: the app account's e-mail and password, the station's serial number, the server (EU accounts can pick `api-e`). "Check and save" signs in to EcoFlow first and stores nothing if that fails.
+2. Fill in the **Accounts and stations** card: the app account's e-mail and password, the station's serial number, the server (EU accounts can pick `api-e`). "Check and save" signs in to EcoFlow first and stores nothing if that fails.
 3. The exporter connects to the station right away. After a restart it logs in to Supabase, fetches the key, decrypts the file and connects, with nothing to type.
+4. More stations: **Add station** in the account's block takes the serial number only; **Add another account** takes a station of another EcoFlow account. **Remove** stops reading one station, what it has written stays.
 
 How it is protected:
 
@@ -137,15 +138,18 @@ How it is protected:
 - Honest limits: while the exporter is **not** revoked, whoever copies the whole volume also has `oauth.json` and can fetch the key (refresh token rotation will then log your exporter out, which is your signal to revoke it). Malware running on the same machine can read the process memory. A restart needs internet to fetch the key; EcoFlow's MQTT is a cloud service, so without internet there is no data anyway.
 - Logging in again from another port registers a new exporter with a new key: enter the credentials again then.
 
+To read several stations of one account from `.env`, list them: `DEVICE_SN=<sn1>,<sn2>`. Stations of different accounts need the status page.
+
 Credentials in `.env` still work and win over the page (it then shows them as "From .env" and cannot change them).
 
 ### Exporter status page
 
 The exporter serves a simple status page itself: **http://127.0.0.1:9101/** (the same port as `/healthz`; in Docker it is published on `127.0.0.1` only). It shows:
 
-- the connection to the station (MQTT), the last message and sample, a "Reconnect" button;
+- the accounts and their stations, each account's connection and a "Reconnect" button (shared by its stations);
+- with several stations, a card for each one (state, charge, input/output, grid); the one you press is shown in detail below: connection, last message and sample, grid, values, outages, "Help support your model";
 - the Supabase login state (`ok` / not done / revoked / error) and a "Log in" button: the same OAuth authorization as `login` above, without a terminal. The browser comes back to `http://127.0.0.1:9101/callback`; if it didn't (the page is open from another machine), paste the address it stopped at into the field on the page;
-- the write queue (how many rows are waiting, the last error), the grid and an open outage;
+- the write queue (how many rows are waiting, the last error), the version and updates;
 - the latest values (charge, input/output, AC, packs and cells) and a few recent outages from Supabase.
 
 The page is plain HTML + JS in `src/ui/` (no build, no dependencies), with data from `GET /api/status`. Its colors, type and spacing come from the shared design tokens (`src/ui/tokens.css`, [docs/DESIGN.md](docs/DESIGN.md)). The UI is in English; the "UK" button switches it to Ukrainian. Logging in from the page registers a separate OAuth client (a different redirect address than `login` on `:9102`), so the dashboard's "Exporters" page may show one more row; you can revoke the old one.
@@ -169,8 +173,10 @@ The server decides whether it needs the sample (models already supported, or wit
 - **Local buffer**: everything goes to an SQLite file first (`BUFFER_PATH`, in Docker the `buffer` volume → `/data`) and is deleted from there only after Supabase confirms it. Without internet, rows wait and arrive later (all writes are idempotent). The limit is 500,000 rows; beyond that the oldest samples are dropped (outages never are).
 - **Outages** (`outages`): from the station's grid flag. A row is inserted when the grid goes down and closed when it comes back, with SoC and the energy delivered in Wh. If the internet went down together with the power and MQTT was silent, start = the last moment the grid was still seen, end = the first moment it is seen again. An open outage survives a restart.
 - **Blind stretches** (`exporter_gaps`): when nothing came from the station for over 2 minutes, the stretch is recorded with its cause: `sleep` (the host was suspended, e.g. a laptop lid; the process notices its clock jumping ahead), `stopped` (the exporter was not running) or `offline` (it ran but got nothing; a real outage usually takes the internet with it). An outage whose start or end fell into such a stretch is stored as a window (`start_latest_at`, `end_earliest_at`), shown with "≈". If the grid was there before and after a stretch but the battery dropped by more than standby drain (3 points + 0.3 per hour), an outage nobody saw is recorded as `inferred`, spanning the stretch.
-- **Watchdog**: if the connection is "alive" but no messages arrive for `MQTT_SILENCE_TIMEOUT_S` (180 s), the exporter signs in again with fresh credentials.
-- `/healthz` (for the container health check) shows the MQTT state, the last message, the grid, an open outage and the queue; it answers 503 if nothing came from the station for 10 minutes.
+- **Several stations**: one exporter reads several stations, of one or several EcoFlow accounts. Each has its own decoder, outages and rows, so one that is offline, or an account with a wrong password, does not stop the others. A dashboard user can have up to 10 stations.
+- **Easy on the EcoFlow account**: the exporter must look no busier than the app. It keeps one login and one MQTT connection per account, whatever the number of stations, with an MQTT client id that stays the same between logins and restarts (community projects report a limit of about 10 different ids a day). Logins of several accounts are at least 5 s apart, full-snapshot requests to the stations of an account 2 s. A rejected password is not tried again by itself.
+- **Watchdog**: if the connection is "alive" but no messages arrive for `MQTT_SILENCE_TIMEOUT_S` (180 s), the exporter connects again; while the silence goes on (a station switched off), it signs in with fresh credentials after 6, 12, 24 minutes and so on, at most once an hour.
+- `/healthz` (for the container health check) shows, per station, the MQTT state, the last message, the grid and an open outage, and the queue; it answers 503 if nothing came from any station for 10 minutes.
 - **Decoder packs**: new models and decoder fixes as signed data, never code, fetched from the dashboard's hosting (`<dashboard>/decoders/index.json`, or `DECODER_INDEX_URL`). See [docs/DECODER_PACKS.md](docs/DECODER_PACKS.md).
 - **Updates**: the status page shows when a newer exporter is out (signed release list, image pinned by digest) and installs it with one click through a separate updater container, which checks the build provenance and rolls back if the new version does not start; the exporter never gets the Docker socket. See [docs/UPDATES.md](docs/UPDATES.md).
 - **Without Docker**: one executable per OS (Linux, macOS, Windows) with a service installer. See [docs/NATIVE.md](docs/NATIVE.md).

@@ -1,7 +1,7 @@
 import { ecoflowPlugin } from './ecoflow.js';
 import type { AnyDevicePlugin } from './types.js';
 
-export type { AnyDevicePlugin, DeviceCredentials, DevicePlugin, DiscoveryCodec, FormField, Source, SourceContext, Texts } from './types.js';
+export type { AnyDevicePlugin, DeviceCredentials, DevicePlugin, DiscoveryCodec, FormField, Source, SourceContext, StateStore, Texts } from './types.js';
 
 /**
  * Every kind of device this exporter can read. A new brand or protocol adds its plugin here

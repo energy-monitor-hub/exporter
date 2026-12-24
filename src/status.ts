@@ -1,10 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { Exporter } from './exporter/exporter.js';
 import type { FlusherStatus } from './exporter/flusher.js';
 import type { PackSample, Reading } from './model/types.js';
 import type { OAuthSession } from './oauth/session.js';
 import type { SetupStatus } from './setup.js';
-import type { Source } from './sources/types.js';
+import type { Station } from './stations.js';
 
 /** One past outage as the status page shows it (public.outages). */
 export interface OutageRow {
@@ -127,11 +126,10 @@ export function readingSummary(r: Reading | null) {
 }
 
 export interface StatusDeps {
-  /** Undefined until credentials are set up (setup page) or after "Forget". */
-  source: Source | undefined;
-  exporter: Exporter | undefined;
+  /** Empty until credentials are set up (setup page) or after "Forget". */
+  stations: readonly Station[];
   setup: SetupStatus;
-  /** Decoder packs (src/packs/): update state and the adapter in use. */
+  /** Decoder packs (src/packs/): update state. */
   decoders?: unknown;
   /** New exporter versions (src/update/). */
   updates?: unknown;
@@ -140,7 +138,6 @@ export interface StatusDeps {
   queue: () => FlusherStatus | { pending: number };
   session: OAuthSession | undefined;
   dbConfigured: boolean;
-  outages: OutageHistory | undefined;
   sampleIntervalS: number;
   startedAt: Date;
   /** Exporter login from the page is possible (Supabase configured). */
@@ -150,11 +147,35 @@ export interface StatusDeps {
   now?: () => Date;
 }
 
+async function stationStatus(s: Station, withOutages: boolean) {
+  const { adapter } = s.source;
+  const open = s.exporter.outages.current;
+  return {
+    id: s.id,
+    sn: maskSn(s.source.sn),
+    ...adapter.descriptor,
+    connected: s.source.isConnected,
+    error: s.error ?? null,
+    decoder: s.pack ?? null,
+    lastMessageAt: adapter.lastMessageAt?.toISOString() ?? null,
+    lastSampleAt: s.exporter.lastSample?.toISOString() ?? null,
+    grid: {
+      present: adapter.gridPresent ?? null,
+      openOutageSince: open?.startedAt ?? null,
+      // set when the exporter was blind at the moment: the start is somewhere in between
+      openOutageSinceLatest: open?.startLatestAt ?? null,
+    },
+    reading: readingSummary(adapter.reading()),
+    outages: withOutages && s.outages ? await s.outages.get() : null,
+  };
+}
+
 /** Everything the status page shows, in one JSON document (GET /api/status). */
 export async function buildStatus(d: StatusDeps) {
   const now = (d.now ?? (() => new Date()))();
-  const a = d.source?.adapter;
   const auth = d.session?.state;
+  // Only ask Supabase while the login works; otherwise every poll would fail the same way.
+  const withOutages = auth?.state !== 'logged-out' && auth?.state !== 'revoked';
   return {
     now: now.toISOString(),
     startedAt: d.startedAt.toISOString(),
@@ -162,21 +183,11 @@ export async function buildStatus(d: StatusDeps) {
     ...(d.decoders !== undefined ? { decoders: d.decoders } : {}),
     ...(d.updates !== undefined ? { updates: d.updates } : {}),
     ...(d.destinations !== undefined ? { destinations: d.destinations } : {}),
-    device: d.source && a ? { sn: maskSn(d.source.sn), ...a.descriptor } : null,
-    source: { connected: d.source?.isConnected ?? false, lastMessageAt: a?.lastMessageAt?.toISOString() ?? null },
-    sampling: { intervalS: d.sampleIntervalS, lastSampleAt: d.exporter?.lastSample?.toISOString() ?? null },
+    stations: await Promise.all(d.stations.map((s) => stationStatus(s, withOutages))),
+    sampling: { intervalS: d.sampleIntervalS },
     db: { configured: d.dbConfigured, canLogin: d.canLogin, loginPending: d.loginPending },
     auth: auth ?? null,
     queue: d.queue(),
-    grid: {
-      present: a?.gridPresent ?? null,
-      openOutageSince: d.exporter?.outages.current?.startedAt ?? null,
-      // set when the exporter was blind at the moment: the start is somewhere in between
-      openOutageSinceLatest: d.exporter?.outages.current?.startLatestAt ?? null,
-    },
-    reading: readingSummary(a?.reading() ?? null),
-    // Only ask Supabase while the login works; otherwise every poll would fail the same way.
-    outages: d.outages && auth?.state !== 'logged-out' && auth?.state !== 'revoked' ? await d.outages.get() : null,
   };
 }
 
