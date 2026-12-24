@@ -44,16 +44,24 @@ interface DevicePlugin<C extends { sn: string }> {
   vendor: string;        // 'ecoflow'; devices.vendor, decoder packs, census
   setup: { title; hint; privacy; fields: FormField[]; envVars: string[] }; // en + uk texts
   credentials: ZodType<C>;
-  fromEnv(env): C | undefined;            // all variables set, or undefined
+  fromEnv(env): C[];                      // stations from .env, empty unless all variables are set
+  accountKey(c: C): string;               // equal for stations of one account (without the password)
+  accountLabel(c: C): string;             // the account on the status page, masked
   verify(c: C, log): Promise<void>;       // throws if the device or its cloud refuses them
   productCode(c: C): string;              // model family code before connecting
-  open(c: C, ctx: { config, logger, adapter? }): Source;
+  open(c: C, ctx: { config, logger, state?, adapter? }): Source;
   describeFatal?(err): string | undefined; // readable line for a rejected login
 }
 ```
 
 Credentials always carry the device's serial number (`sn`): it identifies the device in
 `public.devices` (via `ensure_device`) and is masked everywhere it could leave the machine.
+
+One exporter reads several stations (`src/stations.ts`), each with its own `Source`. Mark the
+form fields that differ between stations of one account with `perStation: true`; the others
+belong to the account and are asked once. If a vendor's stations share a login, their sources
+must share the connection too, as `src/sources/ecoflow-account.ts` does: `open` may be called
+for a station that is already open (another decoder), before the first source is stopped.
 
 ## Adding a plugin
 
@@ -74,7 +82,7 @@ be fixed through packs; until then its built-in adapter does the decoding.
 
 ## Stored credentials
 
-The setup page stores `{ device: <plugin id>, ...credentials }`, encrypted
+The setup page stores `{ device: <plugin id>, ...credentials, stations: [{ device, credentials }] }`, encrypted
 (`src/secrets/credentials.ts`). Files written before plugins existed have no `device` field
-and are read as `ecoflow-mqtt`. The body stays flat, so an older exporter can still read an
-EcoFlow file after a rollback.
+and are read as `ecoflow-mqtt`. The first station is also kept flat, so an older
+exporter can still read that one after a rollback.

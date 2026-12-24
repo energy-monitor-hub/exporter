@@ -18,6 +18,8 @@ const LEGACY_DEVICE = 'ecoflow-mqtt';
 
 const bodySchema = z.record(z.string(), z.unknown());
 
+const stationsSchema = z.array(z.object({ device: z.string(), credentials: bodySchema })).min(1);
+
 const sealedSchema = z.object({
   v: z.literal(1),
   alg: z.literal('A256GCM'),
@@ -52,17 +54,21 @@ export class CredentialFile {
     return this.exists() ? this.readFile().client_id : undefined;
   }
 
-  read(key: Uint8Array, clientId: string): StoredCredentials {
+  read(key: Uint8Array, clientId: string): StoredCredentials[] {
     const f = this.readFile();
     if (f.client_id !== clientId) throw new Error('credentials were saved by another exporter login: enter them again');
-    const { device, ...credentials } = bodySchema.parse(open(key, aad(clientId), f.sealed as Sealed));
-    return { device: typeof device === 'string' ? device : LEGACY_DEVICE, credentials };
+    const { device, stations, ...credentials } = bodySchema.parse(open(key, aad(clientId), f.sealed as Sealed));
+    if (stations !== undefined) return stationsSchema.parse(stations);
+    return [{ device: typeof device === 'string' ? device : LEGACY_DEVICE, credentials }];
   }
 
-  /** Atomic write (tmp + rename), 0600. */
-  /** Flat body (`device` next to the fields), so an older exporter can still read EcoFlow files. */
-  write(key: Uint8Array, clientId: string, stored: StoredCredentials): void {
-    const body = { format: 'ecoflow-dashboard/credentials/1', client_id: clientId, sealed: seal(key, aad(clientId), { ...stored.credentials, device: stored.device }) };
+  /**
+   * Atomic write (tmp + rename), 0600. The first station is also stored flat (`device` next to
+   * the fields): an older exporter, e.g. after a rolled back update, goes on reading that one.
+   */
+  write(key: Uint8Array, clientId: string, stations: readonly [StoredCredentials, ...StoredCredentials[]]): void {
+    const [first] = stations;
+    const body = { format: 'ecoflow-dashboard/credentials/1', client_id: clientId, sealed: seal(key, aad(clientId), { ...first.credentials, device: first.device, stations }) };
     mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });

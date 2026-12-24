@@ -40,7 +40,8 @@ interface Gap {
   explained: boolean;
 }
 
-const KEY = 'open_outage';
+/** Written by versions that knew one station only; that station takes it over. */
+const LEGACY_KEY = 'open_outage';
 /** Discharge between samples further apart than this is not counted (we were blind). */
 const MAX_GAP_MS = 5 * 60_000;
 /** A silence this long means we may have missed a grid change; it is recorded as a gap. */
@@ -90,8 +91,14 @@ export class OutageTracker {
     private readonly store: OutageStore,
     private readonly suspends?: SuspendLog,
   ) {
-    this.open = store.getState<OpenOutage>(KEY);
+    this.open = store.getState<OpenOutage>(this.openKey);
     const seen = store.getState<LastSeen>(this.seenKey);
+    const legacy = seen ? store.getState<OpenOutage>(LEGACY_KEY) : undefined;
+    if (legacy) {
+      this.open ??= legacy;
+      store.setState(this.openKey, this.open);
+      store.setState(LEGACY_KEY, undefined);
+    }
     if (seen) {
       this.lastSeenAt = new Date(seen.at);
       this.lastPresentAt = seen.presentAt ? new Date(seen.presentAt) : undefined;
@@ -99,6 +106,10 @@ export class OutageTracker {
       this.lastGrid = seen.grid;
       this.fromPreviousRun = true;
     }
+  }
+
+  private get openKey(): string {
+    return `open_outage:${this.sn}`;
   }
 
   /** Per device: after switching devices, the old one's "last seen" means nothing. */
@@ -148,7 +159,7 @@ export class OutageTracker {
       const start = gap ? (gap.presentBefore ?? gap.from) : e.at;
       this.open = { startedAt: start.toISOString(), socStartPct: socPct, energyOutWh: 0, lastWatts: null, lastAt: null };
       if (gap) this.open.startLatestAt = e.at.toISOString();
-      this.store.setState(KEY, this.open);
+      this.store.setState(this.openKey, this.open);
       return [
         {
           kind: 'outage_start',
@@ -163,7 +174,7 @@ export class OutageTracker {
     const o = this.open;
     this.integrate(e.at, null);
     this.open = undefined;
-    this.store.setState(KEY, undefined);
+    this.store.setState(this.openKey, undefined);
     const startMs = Date.parse(o.startedAt);
     const ended = e.at.getTime() < startMs ? new Date(startMs) : e.at;
     const earliest = gap ? new Date(Math.min(ended.getTime(), Math.max(startMs, gap.from.getTime()))) : undefined;
@@ -188,7 +199,7 @@ export class OutageTracker {
   sample(at: Date, wattsOut: number | null, socPct: number | null = null, gridPresent: boolean | null = null): Op[] {
     if (this.open) {
       this.integrate(at, wattsOut);
-      this.store.setState(KEY, this.open);
+      this.store.setState(this.openKey, this.open);
     }
     const gap = this.gap;
     if (!gap || at.getTime() - gap.to.getTime() < CONFIRM_MS) return [];

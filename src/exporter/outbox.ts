@@ -33,13 +33,18 @@ export class Outbox {
       );
       create table if not exists kv (key text primary key, value text not null);
     `);
+    const columns = this.db.prepare('pragma table_xinfo(outbox)').all() as { name: string }[];
+    if (!columns.some((c) => c.name === 'sn')) {
+      this.db.exec("alter table outbox add column sn text generated always as (json_extract(body, '$.sn')) virtual");
+    }
+    this.db.exec('create index if not exists outbox_sn on outbox (sn, id)');
   }
 
   push(ops: readonly Op[]): void {
     if (ops.length === 0) return;
     const insert = this.db.prepare('insert into outbox (kind, body) values (?, ?)');
     // Only the newest device state matters: drop a pending older one of the same device.
-    const dropState = this.db.prepare(`delete from outbox where kind = 'state' and json_extract(body, '$.sn') = ?`);
+    const dropState = this.db.prepare(`delete from outbox where sn = ? and kind = 'state'`);
     this.db.exec('begin');
     try {
       for (const op of ops) {
@@ -54,9 +59,19 @@ export class Outbox {
     this.trim();
   }
 
-  /** Oldest pending ops first. */
-  peek(limit: number): QueuedOp[] {
-    const rows = this.db.prepare('select id, body from outbox order by id limit ?').all(limit) as { id: number; body: string }[];
+  /** Stations with pending ops. */
+  serials(): string[] {
+    const rows = this.db.prepare('select distinct sn from outbox').all() as { sn: string }[];
+    return rows.map((r) => r.sn);
+  }
+
+  /** Oldest pending ops first, of one station or of all. */
+  peek(limit: number, sn?: string): QueuedOp[] {
+    const rows = (
+      sn === undefined
+        ? this.db.prepare('select id, body from outbox order by id limit ?').all(limit)
+        : this.db.prepare('select id, body from outbox where sn = ? order by id limit ?').all(sn, limit)
+    ) as { id: number; body: string }[];
     return rows.map((r) => ({ id: Number(r.id), op: JSON.parse(r.body) as Op }));
   }
 

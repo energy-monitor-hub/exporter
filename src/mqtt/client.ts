@@ -4,7 +4,7 @@ import { getMqttCredentials, type AuthOptions, type MqttCredentials } from '../a
 import { EcoflowAuthError } from '../auth/errors.js';
 import { backoffDelay, sleep } from './backoff.js';
 import { encodeLatestQuotasRequest } from './quota.js';
-import { deviceTopics, subscribeTopics, topicKind, type DeviceTopics, type TopicKind } from './topics.js';
+import { deviceTopics, subscribeTopics, topicKind, topicSn, type TopicKind } from './topics.js';
 
 export interface Logger {
   info(msg: string): void;
@@ -14,6 +14,8 @@ export interface Logger {
 
 export interface EcoflowMessage {
   topic: string;
+  /** Station the message is about, from the topic. */
+  sn: string | undefined;
   kind: TopicKind;
   payload: Buffer;
   receivedAt: Date;
@@ -27,7 +29,8 @@ export interface EcoflowMqttEvents {
 
 export interface EcoflowMqttOptions {
   auth: AuthOptions;
-  deviceSn: string;
+  /** Stations read over this one connection; `addDevice` / `removeDevice` change the list while it runs. */
+  deviceSns: readonly string[];
   /**
    * Ask the device for a full snapshot on connect and then every N ms (ioBroker does it every 5 min).
    * 0 disables it; then we only receive what the device pushes on its own.
@@ -35,8 +38,10 @@ export interface EcoflowMqttOptions {
   requestQuotasEveryMs?: number;
   /**
    * Watchdog (issue #14): if the connection looks up but no message arrived for this long,
-   * drop it and log in again with fresh credentials. 0 disables it. The device pushes
-   * something every few seconds, and we ask for a full snapshot every few minutes.
+   * drop it and connect again: first with the same credentials, then with a new login, each
+   * time after twice the wait (a station that is switched off must not cause a login every few
+   * minutes). 0 disables it. The device pushes something every few seconds, and we ask for a
+   * full snapshot every few minutes.
    */
   silenceTimeoutMs?: number;
   /** Delay between plain reconnect attempts done by mqtt.js. */
@@ -48,6 +53,11 @@ export interface EcoflowMqttOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
+/** Longest wait between reconnects of a connection that stays silent. */
+const MAX_SILENCE_MS = 60 * 60_000;
+/** Stations on one connection are asked for their snapshots this far apart, not all at once. */
+export const QUOTA_SPACING_MS = 2_000;
+
 /** CONNACK return codes that mean "these credentials are no good": MQTT 3.1.1 (4, 5) and 5.0 (134, 135). */
 const AUTH_REFUSED = new Set([4, 5, 134, 135]);
 
@@ -57,7 +67,7 @@ export function isAuthRefusal(err: unknown): boolean {
 }
 
 /**
- * Keeps one MQTT connection to the EcoFlow broker alive:
+ * Keeps one MQTT connection to the EcoFlow broker alive, for all the stations of an account:
  * - network drops: mqtt.js reconnects every `reconnectPeriodMs` with the same credentials;
  * - broker refuses the credentials (they expire or get revoked): log in again and get fresh ones,
  *   with exponential backoff, forever (power/internet outages can last hours);
@@ -69,11 +79,12 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
   private readonly abort = new AbortController();
   private client: MqttClient | undefined;
   private creds: MqttCredentials | undefined;
-  private topics: DeviceTopics | undefined;
-  private quotaTimer: NodeJS.Timeout | undefined;
+  private readonly devices = new Map<string, { quotaTimer?: NodeJS.Timeout; lastMessageMs: number }>();
   private watchdogTimer: NodeJS.Timeout | undefined;
   private lastActivity = 0;
   private lastMessage: Date | undefined;
+  /** Reconnects caused by silence since the last message. */
+  private silentRestarts = 0;
   private connected = false;
   private everConnected = false;
   private reauthing = false;
@@ -83,6 +94,7 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
     super();
     this.opts = opts;
     this.log = opts.logger ?? console;
+    for (const sn of opts.deviceSns) this.devices.set(sn, { lastMessageMs: 0 });
   }
 
   get isConnected(): boolean {
@@ -105,6 +117,21 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
     this.startWatchdog();
   }
 
+  /** Read one more station over the same connection. */
+  addDevice(sn: string): void {
+    if (this.devices.has(sn)) return;
+    this.devices.set(sn, { lastMessageMs: 0 });
+    if (this.connected) this.subscribe(sn, 0);
+  }
+
+  removeDevice(sn: string): void {
+    this.stopQuotas(sn);
+    if (!this.devices.delete(sn) || !this.client || !this.connected || !this.creds) return;
+    this.client.unsubscribe(subscribeTopics(deviceTopics(this.creds.userId, sn)), (err) => {
+      if (err) this.log.warn(`mqtt: unsubscribe failed: ${err.message}`);
+    });
+  }
+
   /** Drop the connection and log in again (fresh credentials). */
   restart(reason: string): void {
     this.log.warn(`mqtt: ${reason}; reconnecting with fresh credentials`);
@@ -119,9 +146,12 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
     this.watchdogTimer = setInterval(() => {
       if (this.reauthing || this.abort.signal.aborted) return;
       const silent = Date.now() - this.lastActivity;
-      if (this.connected && silent >= timeout) {
+      const limit = Math.min(timeout * 2 ** this.silentRestarts, Math.max(timeout, MAX_SILENCE_MS));
+      if (this.connected && silent >= limit) {
         this.lastActivity = Date.now();
-        this.restart(`no messages for ${Math.round(silent / 1000)}s`);
+        const fresh = this.silentRestarts++ > 0;
+        this.log.warn(`mqtt: no messages for ${Math.round(silent / 1000)}s; reconnecting${fresh ? ' with fresh credentials' : ''}`);
+        void this.reauth(fresh);
       }
     }, Math.max(1000, Math.floor(timeout / 4)));
     this.watchdogTimer.unref();
@@ -129,7 +159,7 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
 
   async stop(): Promise<void> {
     this.abort.abort();
-    this.clearQuotaTimer();
+    this.stopAllQuotas();
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     this.watchdogTimer = undefined;
     const client = this.client;
@@ -138,10 +168,10 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
     this.setDisconnected();
   }
 
-  /** Ask the device to send all its current values (answer arrives on get_reply). */
-  requestQuotas(): void {
-    if (!this.client || !this.topics || !this.connected) return;
-    this.client.publish(this.topics.get, Buffer.from(encodeLatestQuotasRequest()), { qos: 1 }, (err) => {
+  /** Ask a station to send all its current values (answer arrives on get_reply). */
+  requestQuotas(sn: string): void {
+    if (!this.client || !this.connected || !this.creds) return;
+    this.client.publish(deviceTopics(this.creds.userId, sn).get, Buffer.from(encodeLatestQuotasRequest()), { qos: 1 }, (err) => {
       if (err) this.log.warn(`mqtt: quota request failed: ${err.message}`);
     });
   }
@@ -168,8 +198,6 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
 
   private open(creds: MqttCredentials): void {
     const connect = this.opts.connect ?? mqtt.connect;
-    this.topics = deviceTopics(creds.userId, this.opts.deviceSn);
-    const topics = subscribeTopics(this.topics);
     const client = connect(`mqtts://${creds.host}:${creds.port}`, {
       clientId: creds.clientId,
       username: creds.username,
@@ -190,21 +218,19 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
       this.lastActivity = Date.now();
       this.authFailures = 0;
       this.log.info(`mqtt: connected to ${creds.host}:${creds.port}`);
-      client.subscribe(topics, { qos: 1 }, (err) => {
-        if (err) {
-          this.log.error(`mqtt: subscribe failed: ${err.message}`);
-          return;
-        }
-        this.emit('connected', { host: creds.host, port: creds.port, userId: creds.userId });
-        this.startQuotaTimer();
-      });
+      this.emit('connected', { host: creds.host, port: creds.port, userId: creds.userId });
+      [...this.devices.keys()].forEach((sn, i) => this.subscribe(sn, i * QUOTA_SPACING_MS));
     });
 
     client.on('message', (topic, payload) => {
       if (client !== this.client) return;
       this.lastActivity = Date.now();
       this.lastMessage = new Date();
-      this.emit('message', { topic, kind: topicKind(topic), payload, receivedAt: new Date() });
+      this.silentRestarts = 0;
+      const sn = topicSn(topic);
+      const device = sn === undefined ? undefined : this.devices.get(sn);
+      if (device) device.lastMessageMs = this.lastActivity;
+      this.emit('message', { topic, sn, kind: topicKind(topic), payload, receivedAt: this.lastMessage });
     });
 
     client.on('close', () => {
@@ -222,7 +248,7 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
     });
   }
 
-  private async reauth(): Promise<void> {
+  private async reauth(fresh = true): Promise<void> {
     if (this.reauthing || this.abort.signal.aborted) return;
     this.reauthing = true;
     try {
@@ -233,7 +259,7 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
       const wait = this.opts.sleep ?? sleep;
       await wait(backoffDelay(this.authFailures++), this.abort.signal);
       if (this.abort.signal.aborted) return;
-      this.creds = await this.acquireCredentials(false);
+      if (fresh || !this.creds) this.creds = await this.acquireCredentials(false);
       if (this.abort.signal.aborted) return;
       this.open(this.creds);
     } catch (err) {
@@ -243,22 +269,50 @@ export class EcoflowMqtt extends EventEmitter<EcoflowMqttEvents> {
     }
   }
 
-  private startQuotaTimer(): void {
-    this.clearQuotaTimer();
-    const every = this.opts.requestQuotasEveryMs ?? 0;
-    if (every <= 0) return;
-    this.requestQuotas();
-    this.quotaTimer = setInterval(() => this.requestQuotas(), every);
-    this.quotaTimer.unref();
+  /** One request per station, so a serial number the broker refuses does not affect the others. */
+  private subscribe(sn: string, quotaDelayMs: number): void {
+    const { client, creds } = this;
+    if (!client || !creds) return;
+    client.subscribe(subscribeTopics(deviceTopics(creds.userId, sn)), { qos: 1 }, (err) => {
+      if (client !== this.client || !this.devices.has(sn)) return;
+      if (err) this.log.error(`mqtt: subscribe failed: ${err.message}`);
+      else this.startQuotas(sn, quotaDelayMs);
+    });
   }
 
-  private clearQuotaTimer(): void {
-    if (this.quotaTimer) clearInterval(this.quotaTimer);
-    this.quotaTimer = undefined;
+  private startQuotas(sn: string, delayMs: number): void {
+    this.stopQuotas(sn);
+    const device = this.devices.get(sn);
+    const every = this.opts.requestQuotasEveryMs ?? 0;
+    if (!device || every <= 0) return;
+    const ask = () => {
+      this.requestQuotas(sn);
+      device.quotaTimer = setTimeout(again, every);
+      device.quotaTimer.unref();
+    };
+    // A station that went quiet while the connection is alive may have lost its subscription.
+    const again = () => {
+      if (Date.now() - device.lastMessageMs >= every) this.subscribe(sn, 0);
+      else ask();
+    };
+    if (delayMs === 0) return ask();
+    device.quotaTimer = setTimeout(ask, delayMs);
+    device.quotaTimer.unref();
+  }
+
+  private stopQuotas(sn: string): void {
+    const device = this.devices.get(sn);
+    if (!device) return;
+    clearTimeout(device.quotaTimer);
+    delete device.quotaTimer;
+  }
+
+  private stopAllQuotas(): void {
+    for (const sn of this.devices.keys()) this.stopQuotas(sn);
   }
 
   private setDisconnected(): void {
-    this.clearQuotaTimer();
+    this.stopAllQuotas();
     if (!this.connected) return;
     this.connected = false;
     this.log.warn('mqtt: disconnected');

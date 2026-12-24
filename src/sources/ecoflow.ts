@@ -1,15 +1,14 @@
 import { z } from 'zod';
-import { login } from '../auth/client.js';
 import { EcoflowAuthError } from '../auth/errors.js';
 import { productCode } from '../discovery/census.js';
 import { Delta3MaxPlus } from '../decode/delta3maxplus.js';
 import { decodePayload } from '../decode/envelope.js';
 import type { DeviceAdapter } from '../model/types.js';
-import { EcoflowMqtt } from '../mqtt/client.js';
-import type { Logger } from '../mqtt/client.js';
+import type { EcoflowMessage, Logger } from '../mqtt/client.js';
 import { peekHeaders } from '../mqtt/header.js';
 import { xorKeysOf } from '../record/scrub.js';
-import { type DiscoveryCodec, type Source, definePlugin } from './types.js';
+import { AccountPool, ecoflowAccountKey, type AccountLease } from './ecoflow-account.js';
+import { type DiscoveryCodec, type Source, type StateStore, definePlugin } from './types.js';
 
 /** What the setup page stores for EcoFlow: the app account and the station to read. */
 export const ecoflowCredentialsSchema = z.object({
@@ -48,6 +47,9 @@ export interface EcoflowSourceOptions {
   requestQuotasEveryMs: number;
   silenceTimeoutMs: number;
   logger: Logger;
+  /** Connections shared by the stations of an account. */
+  pool: AccountPool;
+  state?: StateStore | undefined;
   /** A decoder pack's adapter (src/packs/); the built-in Delta 3 Max Plus code otherwise. */
   adapter?: DeviceAdapter & { readonly gridPresent?: boolean | undefined };
 }
@@ -58,47 +60,57 @@ export class EcoflowSource implements Source {
   readonly sn: string;
   readonly productCode: string;
   readonly discovery = ecoflowDiscovery;
-  private readonly mqtt: EcoflowMqtt;
   private readonly username: string;
+  private readonly lease: AccountLease;
+  private readonly listener = (msg: EcoflowMessage): void => {
+    if (msg.sn === this.sn) this.onMessage?.(msg);
+  };
+  private onMessage: ((msg: EcoflowMessage) => void) | undefined;
 
   constructor(opts: EcoflowSourceOptions) {
     this.sn = opts.sn;
     this.productCode = productCode(opts.sn);
     this.adapter = opts.adapter ?? new Delta3MaxPlus();
     this.username = opts.username;
-    this.mqtt = new EcoflowMqtt({
-      auth: { username: opts.username, password: opts.password, ...(opts.apiHost ? { apiHost: opts.apiHost } : {}) },
-      deviceSn: opts.sn,
-      requestQuotasEveryMs: opts.requestQuotasEveryMs,
-      silenceTimeoutMs: opts.silenceTimeoutMs,
-      logger: opts.logger,
-    });
+    this.lease = opts.pool.acquire(
+      { username: opts.username, password: opts.password, ...(opts.apiHost ? { apiHost: opts.apiHost } : {}) },
+      opts.sn,
+      { requestQuotasEveryMs: opts.requestQuotasEveryMs, silenceTimeoutMs: opts.silenceTimeoutMs, logger: opts.logger },
+      opts.state,
+    );
+    this.lease.mqtt.on('message', this.listener);
   }
 
   get isConnected(): boolean {
-    return this.mqtt.isConnected;
+    return this.lease.mqtt.isConnected;
   }
 
   onPayload(cb: (payload: Uint8Array, at: Date, topic: string) => void): void {
-    this.mqtt.on('message', (msg) => cb(msg.payload, msg.receivedAt, msg.topic));
+    this.onMessage = (msg) => cb(msg.payload, msg.receivedAt, msg.topic);
   }
 
   start(): Promise<void> {
-    return this.mqtt.start();
+    return this.lease.started;
   }
 
   stop(): Promise<void> {
-    return this.mqtt.stop();
+    this.lease.mqtt.off('message', this.listener);
+    return this.lease.release();
   }
 
   reconnect(reason: string): void {
-    this.mqtt.restart(reason);
+    this.lease.mqtt.restart(reason);
   }
 
   identifiers(): string[] {
-    return [this.sn, this.username, ...(this.mqtt.userId ? [this.mqtt.userId] : [])];
+    const { userId } = this.lease.mqtt;
+    return [this.sn, this.username, ...(userId ? [userId] : [])];
   }
 }
+
+const accounts = new AccountPool();
+
+const maskEmail = (email: string) => email.replace(/^(.).*?(@.*)?$/, '$1…$2');
 
 const auth = (c: EcoflowCredentials) => ({ username: c.username, password: c.password, ...(c.apiHost ? { apiHost: c.apiHost } : {}) });
 
@@ -126,6 +138,7 @@ export const ecoflowPlugin = definePlugin<EcoflowCredentials>({
       {
         name: 'sn',
         kind: 'text',
+        perStation: true,
         label: { en: 'Serial number of the station', uk: 'Серійний номер станції' },
         required: true,
         pattern: '[A-Za-z0-9]{6,40}',
@@ -148,13 +161,15 @@ export const ecoflowPlugin = definePlugin<EcoflowCredentials>({
   fromEnv(env) {
     const username = env.ECOFLOW_USERNAME;
     const password = env.ECOFLOW_PASSWORD;
-    const sn = env.DEVICE_SN;
-    if (!username || !password || !sn) return undefined;
-    return { username, password, sn, ...(env.ECOFLOW_API_HOST ? { apiHost: env.ECOFLOW_API_HOST } : {}) };
+    const sns = new Set((env.DEVICE_SN ?? '').split(',').map((sn) => sn.trim()).filter(Boolean));
+    if (!username || !password) return [];
+    return [...sns].map((sn) => ({ username, password, sn, ...(env.ECOFLOW_API_HOST ? { apiHost: env.ECOFLOW_API_HOST } : {}) }));
   },
   async verify(c) {
-    await login(auth(c));
+    await accounts.verify(auth(c));
   },
+  accountKey: (c) => ecoflowAccountKey(auth(c)),
+  accountLabel: (c) => maskEmail(c.username),
   productCode: (c) => productCode(c.sn),
   open: (c, ctx) =>
     new EcoflowSource({
@@ -163,6 +178,8 @@ export const ecoflowPlugin = definePlugin<EcoflowCredentials>({
       requestQuotasEveryMs: ctx.config.quotaEveryS * 1000,
       silenceTimeoutMs: ctx.config.mqttSilenceTimeoutS * 1000,
       logger: ctx.logger,
+      pool: accounts,
+      state: ctx.state,
       ...(ctx.adapter ? { adapter: ctx.adapter } : {}),
     }),
   describeFatal: (err) => (err instanceof EcoflowAuthError ? `EcoFlow rejected the login (code ${err.code}): ${err.message}` : undefined),
