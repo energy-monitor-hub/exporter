@@ -7,6 +7,7 @@ import { EcoflowMqtt, isAuthRefusal, type EcoflowMessage } from '../src/mqtt/cli
 
 class FakeClient extends EventEmitter {
   subscribed: string[] = [];
+  unsubscribed: string[] = [];
   published: { topic: string; payload: Buffer }[] = [];
   ended = false;
   constructor(
@@ -18,6 +19,10 @@ class FakeClient extends EventEmitter {
   subscribe(topics: string[], _o: unknown, cb: (err: Error | null) => void): this {
     this.subscribed.push(...topics);
     cb(null);
+    return this;
+  }
+  unsubscribe(topics: string[]): this {
+    this.unsubscribed.push(...topics);
     return this;
   }
   publish(topic: string, payload: Buffer, _o: unknown, cb?: (err?: Error) => void): this {
@@ -50,7 +55,7 @@ function setup(getCredentials: (n: number) => Promise<MqttCredentials>, extra: P
   const sleep = vi.fn(async () => {});
   const mqtt = new EcoflowMqtt({
     auth: { username: 'u', password: 'p' },
-    deviceSn: 'SN1',
+    deviceSns: ['SN1'],
     logger: quiet,
     getCredentials: () => getCredentials(++calls),
     connect: (url, opts) => {
@@ -90,7 +95,7 @@ describe('EcoflowMqtt', () => {
     expect(c.published.map((p) => p.topic)).toEqual(['/app/42/SN1/thing/property/get']);
 
     c.emit('message', '/app/device/property/SN1', Buffer.from([1, 2]));
-    expect(messages[0]).toMatchObject({ kind: 'property', payload: Buffer.from([1, 2]) });
+    expect(messages[0]).toMatchObject({ sn: 'SN1', kind: 'property', payload: Buffer.from([1, 2]) });
 
     await mqtt.stop();
     expect(c.ended).toBe(true);
@@ -166,10 +171,10 @@ describe('EcoflowMqtt', () => {
     expect(isAuthRefusal(new Error('x'))).toBe(false);
   });
 
-  it('watchdog: reconnects with fresh credentials when connected but silent', async () => {
+  it('watchdog: a silent connection is opened again, then logs in less and less often', async () => {
     vi.useFakeTimers();
     try {
-      const { mqtt, clients } = setup(async (n) => creds(n), { silenceTimeoutMs: 60_000 });
+      const { mqtt, clients, calls } = setup(async (n) => creds(n), { silenceTimeoutMs: 60_000 });
       await mqtt.start();
       clients[0]!.emit('connect');
       await vi.advanceTimersByTimeAsync(45_000);
@@ -179,7 +184,55 @@ describe('EcoflowMqtt', () => {
       await vi.advanceTimersByTimeAsync(30_000);
       expect(clients[0]!.ended).toBe(true);
       expect(clients).toHaveLength(2);
-      expect(clients[1]!.opts.username).toBe('acc2');
+      expect(clients[1]!.opts.username).toBe('acc1'); // no login for the first one
+      expect(calls()).toBe(1);
+
+      // The station stays off for a day: the broker accepts every connection, nothing arrives.
+      let seen = 0;
+      for (let minute = 0; minute < 24 * 60; minute++) {
+        if (clients.length > seen) clients.at(-1)!.emit('connect');
+        seen = clients.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      expect(calls()).toBeGreaterThan(20);
+      expect(calls()).toBeLessThan(32);
+
+      clients.at(-1)!.emit('message', '/app/device/property/SN1', Buffer.from([1]));
+      const before = clients.length;
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(clients).toHaveLength(before + 1); // back to the short timeout
+      await mqtt.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads several stations over one connection, asking them for snapshots one after another', async () => {
+    vi.useFakeTimers();
+    try {
+      const { mqtt, clients, calls } = setup(async (n) => creds(n), { deviceSns: ['SN1', 'SN2'], requestQuotasEveryMs: 300_000 });
+      const asked = () => clients[0]!.published.map((p) => p.topic.split('/')[3]);
+      const from: (string | undefined)[] = [];
+      mqtt.on('message', (m) => from.push(m.sn));
+      await mqtt.start();
+      clients[0]!.emit('connect');
+      expect(asked()).toEqual(['SN1']);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(asked()).toEqual(['SN1', 'SN2']);
+
+      mqtt.addDevice('SN3');
+      expect(clients[0]!.subscribed).toContain('/app/device/property/SN3');
+      clients[0]!.emit('message', '/app/device/property/SN3', Buffer.from([1]));
+      clients[0]!.emit('message', '/app/42/SN2/thing/property/get_reply', Buffer.from([1]));
+      expect(from).toEqual(['SN3', 'SN2']);
+
+      mqtt.removeDevice('SN1');
+      expect(clients[0]!.unsubscribed).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(asked().filter((sn) => sn === 'SN1')).toHaveLength(1);
+      expect(asked().filter((sn) => sn === 'SN2')).toHaveLength(2);
+      expect(clients).toHaveLength(1);
+      expect(calls()).toBe(1);
       await mqtt.stop();
     } finally {
       vi.useRealTimers();

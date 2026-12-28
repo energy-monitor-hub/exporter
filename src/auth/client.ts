@@ -18,6 +18,11 @@ export interface AuthOptions {
   apiHost?: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /**
+   * The UUID inside the MQTT client id. Keep it the same between logins: community projects report a
+   * limit of about 10 distinct client ids a day (for EcoFlow's developer API).
+   */
+  clientUuid?: string;
 }
 
 export interface MqttCredentials {
@@ -141,11 +146,11 @@ export async function fetchCertification(
   };
 }
 
-/** Login, then ask for MQTT credentials. A fresh clientId every call. */
-export async function getMqttCredentials(opts: AuthOptions): Promise<MqttCredentials> {
-  const session = await login(opts);
+/** Login, then ask for MQTT credentials. A random client id unless `clientUuid` is given. */
+export async function getMqttCredentials(opts: AuthOptions, verified?: LoginResult): Promise<MqttCredentials> {
+  const session = verified ?? (await login(opts));
   const cert = await fetchCertification(session, opts);
-  return { ...cert, userId: session.userId, clientId: makeClientId(session.userId) };
+  return { ...cert, userId: session.userId, clientId: makeClientId(session.userId, opts.clientUuid) };
 }
 
 function stripScheme(url: string): string {

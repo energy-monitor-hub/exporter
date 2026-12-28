@@ -36,7 +36,7 @@ async function main(): Promise<void> {
       password: env.password,
       ...(env.apiHost ? { apiHost: env.apiHost } : {}),
     },
-    deviceSn: env.deviceSn,
+    deviceSns: [env.deviceSn],
     requestQuotasEveryMs: args['no-quotas'] ? 0 : Number(args['quota-every']) * 1000,
   });
 

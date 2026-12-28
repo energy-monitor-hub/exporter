@@ -22,23 +22,27 @@ function fakeSession(state: 'ok' | 'logged-out', clientId = 'client-1') {
 function deps(over: Partial<SetupDeps> = {}, verify: AnyDevicePlugin['verify'] = vi.fn(async () => undefined)) {
   const key = newKey();
   const applied: DeviceCredentials[] = [];
+  const running = new Map<string, string>();
   // The EcoFlow plugin, without its network check.
   const plugin: AnyDevicePlugin = { ...ecoflowPlugin, verify };
   const d: SetupDeps = {
     file: new CredentialFile(join(mkdtempSync(join(tmpdir(), 'setup-')), 'credentials.json')),
     db: {} as SupabaseClient,
     session: fakeSession('ok'),
-    fromEnv: false,
+    fromEnv: [],
     plugin,
     pluginById: (id) => (id === plugin.id ? plugin : undefined),
-    apply: vi.fn(async (d: DeviceSetup) => void applied.push(d.credentials)),
-    stop: vi.fn(async () => undefined),
+    start: vi.fn(async (id: string, d: DeviceSetup) => {
+      applied.push(d.credentials);
+      running.set(id, d.credentials.sn);
+    }),
+    stop: vi.fn(async (id: string) => void running.delete(id)),
     log,
     fetchKey: vi.fn(async () => key),
     forgetKey: vi.fn(async () => undefined),
     ...over,
   };
-  return { d, key, applied, plugin };
+  return { d, key, applied, plugin, running };
 }
 
 describe('CredentialSetup', () => {
@@ -50,7 +54,7 @@ describe('CredentialSetup', () => {
     expect(d.plugin.verify).toHaveBeenCalledOnce();
     expect(applied).toEqual([creds]);
     expect(d.file.exists()).toBe(true);
-    expect(s.status()).toMatchObject({ state: 'ready', sn: '…0001' });
+    expect(s.status()).toMatchObject({ state: 'ready', accounts: [{ label: 'm…@example.org', stations: [{ sn: '…0001' }] }] });
   });
 
   it('does not store credentials EcoFlow rejects', async () => {
@@ -73,7 +77,7 @@ describe('CredentialSetup', () => {
 
   it('unlocks stored credentials after a restart', async () => {
     const { d, key, applied } = deps();
-    d.file.write(key, 'client-1', stored());
+    d.file.write(key, 'client-1', [stored()]);
     const s = new CredentialSetup(d);
     expect(s.status().state).toBe('locked');
     await s.unlock();
@@ -85,17 +89,17 @@ describe('CredentialSetup', () => {
 
   it('stays locked while logged out and errors on a deleted key', async () => {
     const { d, key } = deps({ session: fakeSession('logged-out') });
-    d.file.write(key, 'client-1', stored());
+    d.file.write(key, 'client-1', [stored()]);
     const s = new CredentialSetup(d);
     await s.unlock();
     expect(s.status().state).toBe('locked');
 
     const other = deps({ fetchKey: async () => newKey() });
-    other.d.file.write(key, 'client-1', stored());
+    other.d.file.write(key, 'client-1', [stored()]);
     const s2 = new CredentialSetup(other.d);
     await s2.unlock();
     expect(s2.status()).toMatchObject({ state: 'error' });
-    expect(other.d.apply).not.toHaveBeenCalled();
+    expect(other.d.start).not.toHaveBeenCalled();
   });
 
   it('forgets: stops, deletes the file and the server key', async () => {
@@ -110,7 +114,7 @@ describe('CredentialSetup', () => {
   });
 
   it('is read-only when .env has the credentials', async () => {
-    const { d } = deps({ fromEnv: true });
+    const { d } = deps({ fromEnv: [{ plugin: ecoflowPlugin, credentials: creds }] });
     const s = new CredentialSetup(d);
     expect(s.status()).toMatchObject({ state: 'env', canEdit: false });
     await expect(s.save(creds)).rejects.toThrow('.env');
@@ -127,18 +131,81 @@ describe('CredentialSetup', () => {
 
   it('refuses a stored file of an unknown kind of device', async () => {
     const { d, key } = deps();
-    d.file.write(key, 'client-1', { device: 'nope', credentials: creds });
+    d.file.write(key, 'client-1', [{ device: 'nope', credentials: creds }]);
     const s = new CredentialSetup(d);
     await s.unlock();
     expect(s.status()).toMatchObject({ state: 'error', reason: expect.stringContaining('unknown kind of device') });
-    expect(d.apply).not.toHaveBeenCalled();
+    expect(d.start).not.toHaveBeenCalled();
   });
 
   it('validates stored credentials with the plugin schema', async () => {
     const { d, key } = deps();
-    d.file.write(key, 'client-1', stored({ ...creds, apiHost: 'evil.example.org' }));
+    d.file.write(key, 'client-1', [stored({ ...creds, apiHost: 'evil.example.org' })]);
     const s = new CredentialSetup(d);
     await s.unlock();
     expect(s.status()).toMatchObject({ state: 'error', reason: expect.stringContaining('apiHost') });
+  });
+
+  it('adds a station to a known account by its serial number alone', async () => {
+    const { d, key, running } = deps();
+    const s = new CredentialSetup(d);
+    await s.save(creds);
+    const account = s.status().accounts[0]!.id;
+    await s.save({ account, sn: 'TESTSN0002' });
+    expect(d.plugin.verify).toHaveBeenCalledOnce();
+    expect(s.status().accounts).toMatchObject([{ id: account, stations: [{ sn: '…0001' }, { sn: '…0002' }] }]);
+    expect([...running.values()]).toEqual(['TESTSN0001', 'TESTSN0002']);
+    expect(d.file.read(key, 'client-1').map((x) => x.credentials)).toEqual([creds, { ...creds, sn: 'TESTSN0002' }]);
+    await expect(s.save({ account, sn: 'TESTSN0002' })).rejects.toThrow('already added');
+    await expect(s.save({ ...creds, username: 'other@example.org' })).rejects.toThrow('another account');
+    await expect(s.save({ account: 'gone', sn: 'TESTSN0003' })).rejects.toThrow('reload');
+
+    const restarted = new CredentialSetup(d);
+    await restarted.unlock();
+    expect(restarted.status().accounts[0]!.stations).toHaveLength(2);
+  });
+
+  it('replaces the password for every station of the account, and only of that one', async () => {
+    const { d, applied } = deps();
+    const s = new CredentialSetup(d);
+    await s.save(creds);
+    const account = s.status().accounts[0]!.id;
+    await s.save({ account, sn: 'TESTSN0002' });
+    await s.save({ username: 'other@example.org', password: 'x', sn: 'TESTSN0003' });
+    applied.length = 0;
+    await s.save({ account, password: 'new' });
+    expect(applied).toEqual([
+      { ...creds, password: 'new' },
+      { ...creds, sn: 'TESTSN0002', password: 'new' },
+    ]);
+    expect(s.status().accounts.map((a) => a.stations.length)).toEqual([2, 1]);
+  });
+
+  it('removes one station; the last one takes the credentials with it', async () => {
+    const { d, running } = deps();
+    const s = new CredentialSetup(d);
+    await s.save(creds);
+    await s.save({ account: s.status().accounts[0]!.id, sn: 'TESTSN0002' });
+    const [first, second] = s.status().accounts[0]!.stations;
+    await s.remove(first!.id);
+    expect([...running.values()]).toEqual(['TESTSN0002']);
+    expect(d.file.exists()).toBe(true);
+    await s.remove(second!.id);
+    expect(d.file.exists()).toBe(false);
+    expect(d.forgetKey).toHaveBeenCalledOnce();
+    expect(s.status().state).toBe('needs-setup');
+  });
+
+  it('does not overwrite stored stations that are not open yet', async () => {
+    const { d, key } = deps();
+    d.file.write(key, 'client-1', [stored()]);
+    await expect(new CredentialSetup(d).save({ ...creds, sn: 'TESTSN0002' })).rejects.toThrow('not open yet');
+  });
+
+  it('starts every station of .env, also when one cannot start', async () => {
+    const setups = ['TESTSN0001', 'TESTSN0002'].map((sn) => ({ plugin: ecoflowPlugin, credentials: { ...creds, sn } }));
+    const start = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue(undefined);
+    await new CredentialSetup(deps({ fromEnv: setups, start }).d).startFromEnv();
+    expect(start).toHaveBeenCalledTimes(2);
   });
 });

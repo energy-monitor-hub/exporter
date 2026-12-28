@@ -28,7 +28,7 @@ export interface PackUpdaterStatus {
   publishedAt?: string;
   checkedAt?: string;
   error?: string;
-  /** Packs this device could use from the last good index (also in notify mode). */
+  /** Packs these devices could use from the last good index (also in notify mode). */
   available: { id: string; version: number }[];
 }
 
@@ -36,7 +36,7 @@ const TIMEOUT_MS = 15_000;
 
 /**
  * Decoder packs from the project's hosting (issue #43): fetch the signed index, check it,
- * fetch only the pack this device needs, check its hash, keep both on the data volume.
+ * fetch only the packs these devices need, check their hashes, keep both on the data volume.
  * The request carries nothing about the user or the device (the whole index is fetched and
  * the choice is made here). Packs are data for src/packs/interpreter.ts, never code.
  */
@@ -94,7 +94,7 @@ export class PackUpdater {
   }
 
   /** Fetch and check; keeps the last good state on any failure. */
-  async check(vendor: string, productCode: string): Promise<void> {
+  async check(devices: readonly { vendor: string; productCode: string }[]): Promise<void> {
     if (!this.enabled || !this.o.indexUrl) return;
     this.checkedAt = new Date(this.now).toISOString();
     try {
@@ -106,24 +106,26 @@ export class PackUpdater {
       if (this.index && index.sequence < this.index.sequence) {
         throw new Error(`refused an older decoder index (${index.sequence} < ${this.index.sequence})`);
       }
-      const entry = choose(index, vendor, productCode, this.o.exporterVersion);
-      let pack: DecoderPack | undefined;
-      let packBytes: Uint8Array | undefined;
-      if (entry) {
-        pack = this.packs.get(entry.file);
-        if (!pack) {
-          packBytes = await this.get(new URL(entry.file, base).toString(), MAX_PACK_BYTES);
-          pack = verifyPack(packBytes, entry);
-        }
+      const entries = new Map(
+        devices.flatMap((d) => {
+          const entry = choose(index, d.vendor, d.productCode, this.o.exporterVersion);
+          return entry ? [[entry.file, entry] as const] : [];
+        }),
+      );
+      const fetched: { file: string; bytes: Uint8Array; pack: DecoderPack }[] = [];
+      for (const [file, entry] of entries) {
+        if (this.packs.has(file)) continue;
+        const bytes = await this.get(new URL(file, base).toString(), MAX_PACK_BYTES);
+        fetched.push({ file, bytes, pack: verifyPack(bytes, entry) });
       }
-      // Everything checked: write the pack first, the index last, each atomically.
+      // Everything checked: write the packs first, the index last, each atomically.
       mkdirSync(this.o.cacheDir, { recursive: true });
-      if (entry && packBytes) atomicWrite(join(this.o.cacheDir, entry.file), packBytes);
+      for (const f of fetched) atomicWrite(join(this.o.cacheDir, f.file), f.bytes);
       atomicWrite(join(this.o.cacheDir, 'index.json.sig'), Buffer.from(sig));
       atomicWrite(join(this.o.cacheDir, 'index.json'), body);
       this.index = index;
-      if (entry && pack) this.packs.set(entry.file, pack);
-      this.available = entry ? [{ id: entry.id, version: entry.version }] : [];
+      for (const f of fetched) this.packs.set(f.file, f.pack);
+      this.available = [...entries.values()].map(({ id, version }) => ({ id, version }));
       this.error = undefined;
     } catch (err) {
       this.error = (err as Error).message;

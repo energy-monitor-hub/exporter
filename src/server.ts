@@ -17,10 +17,12 @@ export interface UiApi {
   startLogin?(): Promise<{ url: string }>;
   /** Finishes the login from the URL the browser came back to (or that the user pasted). */
   finishLogin?(callbackUrl: string): Promise<void>;
-  /** Drop the device connection and connect again. */
-  reconnect?(): void;
-  /** Setup page: check, encrypt and store the EcoFlow credentials, then connect. */
+  /** Drop a station's connection and connect again. */
+  reconnect?(station?: string): void;
+  /** Setup page: check, encrypt and store the credentials of a station, then connect. */
   saveCredentials?(body: unknown): Promise<void>;
+  /** Setup page: stop reading one station. */
+  removeStation?(station: string): Promise<void>;
   /** Setup page: stop, delete the stored credentials and their key. */
   forgetCredentials?(): Promise<void>;
   /** Exporter updates through the updater container (src/updater/). Loopback only. */
@@ -31,8 +33,8 @@ export interface UiApi {
   };
   /** Unknown models: census and opt-in samples (src/discovery/). Loopback only. */
   discovery?: {
-    status(): Promise<unknown>;
-    act(action: string, body: Record<string, unknown>): Promise<unknown>;
+    status(station?: string): Promise<unknown>;
+    act(station: string | undefined, action: string, body: Record<string, unknown>): Promise<unknown>;
   };
 }
 
@@ -185,7 +187,7 @@ export function createHttpServer(opts: ServerOptions): Server {
         return;
       }
       if (path === '/api/discovery' && ui.discovery) {
-        json(res, 200, await ui.discovery.status());
+        json(res, 200, await ui.discovery.status(url.searchParams.get('station') ?? undefined));
         return;
       }
       if (path === '/callback' && ui.finishLogin) {
@@ -219,13 +221,20 @@ export function createHttpServer(opts: ServerOptions): Server {
           json(res, 200, { ok: true });
           return;
         }
-        if (path === '/api/credentials' || path === '/api/credentials/forget') {
+        if (path === '/api/credentials' || path === '/api/credentials/remove' || path === '/api/credentials/forget') {
           if (!fromThisComputer(req)) {
             json(res, 403, { error: 'credentials can only be changed from this computer (open the page via 127.0.0.1)' });
             return;
           }
           if (path === '/api/credentials' && ui.saveCredentials) {
             await ui.saveCredentials(await readJson(req));
+            json(res, 200, { ok: true });
+            return;
+          }
+          if (path === '/api/credentials/remove' && ui.removeStation) {
+            const { station } = (await readJson(req)) as { station?: unknown };
+            if (typeof station !== 'string') throw new Error('station is required');
+            await ui.removeStation(station);
             json(res, 200, { ok: true });
             return;
           }
@@ -242,7 +251,8 @@ export function createHttpServer(opts: ServerOptions): Server {
             return;
           }
           const body = await readJson(req).catch(() => ({}));
-          const result = await ui.discovery.act(path.slice('/api/discovery/'.length), (body && typeof body === 'object' ? body : {}) as Record<string, unknown>);
+          const { station, ...rest } = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+          const result = await ui.discovery.act(typeof station === 'string' ? station : undefined, path.slice('/api/discovery/'.length), rest);
           json(res, 200, result ?? { ok: true });
           return;
         }
@@ -265,7 +275,8 @@ export function createHttpServer(opts: ServerOptions): Server {
           return;
         }
         if (path === '/api/reconnect' && ui.reconnect) {
-          ui.reconnect();
+          const { station } = (await readJson(req)) as { station?: unknown };
+          ui.reconnect(typeof station === 'string' ? station : undefined);
           json(res, 202, { ok: true });
           return;
         }

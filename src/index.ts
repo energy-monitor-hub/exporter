@@ -1,7 +1,6 @@
 import 'dotenv/config';
 import { loadConfig } from './config.js';
 import { createDbClient } from './db/client.js';
-import { Exporter } from './exporter/exporter.js';
 import { Flusher } from './exporter/flusher.js';
 import { Outbox } from './exporter/outbox.js';
 import { SuspendDetector } from './exporter/suspend.js';
@@ -9,14 +8,12 @@ import { SupabaseSink } from './exporter/sink.js';
 import { beginLogin, type PendingLogin } from './oauth/flow.js';
 import { OAuthSession } from './oauth/session.js';
 import { createHttpServer } from './server.js';
-import { buildStatus, OutageHistory } from './status.js';
-import { pluginById, type AnyDevicePlugin, type Source } from './sources/index.js';
-import type { DeviceDescriptor } from './model/types.js';
+import { buildStatus } from './status.js';
+import { pluginById, type AnyDevicePlugin } from './sources/index.js';
+import { Stations } from './stations.js';
 import { CredentialFile } from './secrets/credentials.js';
-import { CredentialSetup, type DeviceSetup } from './setup.js';
-import { DiscoveryService } from './discovery/service.js';
+import { CredentialSetup } from './setup.js';
 import type { KeyObject } from 'node:crypto';
-import { PackAdapter } from './packs/interpreter.js';
 import { PackUpdater } from './packs/updater.js';
 import { publicKeys } from './packs/verify.js';
 import { UpdateChecker } from './update/checker.js';
@@ -96,30 +93,37 @@ async function main(): Promise<void> {
   });
   packs.loadCached();
 
-  /** Daily (and soon after start): a newer pack for this device restarts the source with it. */
-  async function checkPacks(): Promise<void> {
-    const s = source;
-    const d = current;
-    if (!s || !d) return;
-    await packs.check(d.plugin.vendor, s.productCode);
-    const pack = packs.pick(d.plugin.vendor, s.productCode);
-    const next = pack ? `${pack.id} v${pack.version}` : undefined;
-    if (next !== activePack && source === s && current === d) {
-      log.info(`packs: switching the decoder to ${next ?? 'the built-in one'}`);
-      await startSource(d);
-    }
-  }
-  // The first check waits for the device to be known (credentials from the setup page can take
-  // a while); without this it would be skipped until the next daily run.
+  const fromEnv = plugin.fromEnv(process.env).map((c) => ({ plugin, credentials: plugin.credentials.parse(c) }));
+
+  // The device side runs only once credentials are known: from .env at once, or from the setup
+  // page (stored encrypted, opened after the Supabase login).
+  const stations = new Stations({
+    config,
+    outbox,
+    packs,
+    suspends,
+    db,
+    signedIn: () => session?.state.state === 'ok',
+    exporterVersion,
+    log,
+    onRejected: () => {
+      // Credentials from .env cannot change while running: exit once no station is left to read.
+      // From the setup page the user can fix them, so keep serving the page.
+      if (fromEnv.length > 0 && stations.list().every((s) => s.error)) process.exit(1);
+    },
+  });
+
+  // Daily, and soon after the first station is known (credentials from the setup page can take a
+  // while; without this the first check would be skipped until the next day).
   function firstPackCheck(): void {
-    if (!source) {
+    if (stations.list().length === 0) {
       setTimeout(firstPackCheck, 30_000).unref();
       return;
     }
-    void checkPacks();
+    void stations.checkPacks();
   }
   setTimeout(firstPackCheck, 30_000).unref();
-  setInterval(() => void checkPacks(), 24 * 3600_000).unref();
+  setInterval(() => void stations.checkPacks(), 24 * 3600_000).unref();
 
   // New exporter versions (issue #44): shown on the status page; installed by the separate
   // updater container (src/updater/) when the user presses the button, never by the exporter.
@@ -136,100 +140,37 @@ async function main(): Promise<void> {
   setInterval(() => void updates.check(), 24 * 3600_000).unref();
   const updater = config.updaterUrl ? new UpdaterClient({ url: config.updaterUrl }) : undefined;
 
-  /**
-   * The device side runs only once credentials are known: from .env at once, or from the
-   * setup page (stored encrypted, opened after the Supabase login). It can be replaced while
-   * the exporter runs (new credentials) or stopped ("Forget").
-   */
-  let source: Source | undefined;
-  /** Plugin and credentials the source runs with, to restart it when a new decoder pack arrives. */
-  let current: DeviceSetup | undefined;
-  /** `<pack id> v<version>`, or undefined for the built-in code adapter. */
-  let activePack: string | undefined;
-  let exporter: Exporter | undefined;
-  /** Descriptor per serial number seen, so queued rows of an earlier device can still be written. */
-  const descriptors = new Map<string, DeviceDescriptor>();
-
-  async function startSource(d: DeviceSetup): Promise<void> {
-    await stopSource();
-    current = d;
-    const pack = packs.pick(d.plugin.vendor, d.plugin.productCode(d.credentials));
-    activePack = pack ? `${pack.id} v${pack.version}` : undefined;
-    if (pack) log.info(`exporter: decoding with pack ${activePack}`);
-    const s = d.plugin.open(d.credentials, { config, logger: log, adapter: pack ? new PackAdapter(pack) : undefined });
-    const e = new Exporter(s.adapter, outbox, { sn: s.sn, suspends });
-    descriptors.set(s.sn, s.adapter.descriptor);
-    s.onPayload((payload, at, topic) => {
-      discovery.observe(payload); // has its own error handling
-      try {
-        e.onMessage(payload, at);
-        descriptors.set(s.sn, s.adapter.descriptor);
-      } catch (err) {
-        log.error(`exporter: failed to handle ${topic}: ${(err as Error).message}`);
-      }
-    });
-    source = s;
-    exporter = e;
-    outages?.invalidate();
-    s.start().catch((err: unknown) => {
-      log.error(`exporter: ${d.plugin.describeFatal?.(err) ?? (err as Error).message}`);
-      // Credentials from .env cannot change while running: exit, as before. From the setup
-      // page the user can fix them, so keep serving the page.
-      if (envCreds) process.exit(1);
-    });
-  }
-
-  async function stopSource(): Promise<void> {
-    const s = source;
-    source = undefined;
-    exporter = undefined;
-    await s?.stop().catch((err: unknown) => log.warn(`exporter: stopping the source failed: ${(err as Error).message}`));
-  }
-
   const flusher = db
     ? new Flusher(
         outbox,
-        new SupabaseSink(db, (sn) => descriptors.get(sn) ?? { vendor: current?.plugin.vendor ?? plugin.vendor, model: 'unknown' }),
+        new SupabaseSink(db, (sn) => stations.descriptor(sn) ?? { vendor: plugin.vendor, model: 'unknown' }),
         log,
         { intervalMs: config.sampleIntervalS * 1000 },
       )
     : undefined;
-  const outages = db ? new OutageHistory(db, () => source?.sn) : undefined;
 
-  // Unknown models: census and opt-in samples, only on the user's say-so (issue #42).
-  const discovery = new DiscoveryService({
-    db,
-    signedIn: () => session?.state.state === 'ok',
-    source: () => source,
-    exporterVersion,
-    log,
-  });
-
-  const fromEnv = plugin.fromEnv(process.env);
-  const envCreds: DeviceSetup | undefined = fromEnv ? { plugin, credentials: plugin.credentials.parse(fromEnv) } : undefined;
   const setup = new CredentialSetup({
     file: new CredentialFile(config.credentialsPath),
     db,
     session,
-    fromEnv: envCreds !== undefined,
+    fromEnv,
     plugin,
     pluginById,
-    apply: startSource,
-    stop: stopSource,
+    start: (id, d) => stations.start(id, d),
+    stop: (id) => stations.stop(id),
     log,
   });
 
-  const sampler = setInterval(() => {
-    try {
-      exporter?.sample(new Date());
-    } catch (err) {
-      log.error(`exporter: sample failed: ${(err as Error).message}`);
-    }
-  }, config.sampleIntervalS * 1000);
+  const sampler = setInterval(() => stations.sample(new Date()), config.sampleIntervalS * 1000);
 
-  /** Unhealthy when nothing came from the device for 10 minutes. */
+  /** Unhealthy when nothing came from any station for 10 minutes. */
   const STALE_MS = 10 * 60_000;
   const startedAt = new Date();
+  const station = (id: string | undefined) => {
+    const s = stations.get(id);
+    if (!s) throw new Error(id === undefined ? 'no station yet' : 'this station is not read any more: reload the page');
+    return s;
+  };
   const queue = () => flusher?.status ?? { pending: outbox.size };
 
   // Exporter login from the status page: the browser comes back to <UI_URL>/callback.
@@ -241,29 +182,31 @@ async function main(): Promise<void> {
     allowedHosts: config.uiAllowedHosts,
     peerCheck: config.uiPeerCheck,
     health: () => {
-      const last = source?.adapter.lastMessageAt;
+      const list = stations.list();
+      const fresh = (at: Date | undefined) => at !== undefined && Date.now() - at.getTime() < STALE_MS;
       return {
-        ok: last !== undefined && Date.now() - last.getTime() < STALE_MS,
+        ok: list.some((s) => fresh(s.source.adapter.lastMessageAt)),
         // the updater checks that a new exporter came up with the version it installed
         version: exporterVersion,
         dbConfigured: db !== undefined,
         auth: session?.state,
         setup: setup.status().state,
-        sourceConnected: source?.isConnected ?? false,
-        lastMessageAt: last?.toISOString(),
-        lastSampleAt: exporter?.lastSample?.toISOString(),
-        gridPresent: source?.adapter.gridPresent,
-        openOutageSince: exporter?.outages.current?.startedAt,
+        stations: list.map(({ source, exporter }) => ({
+          connected: source.isConnected,
+          lastMessageAt: source.adapter.lastMessageAt?.toISOString(),
+          lastSampleAt: exporter.lastSample?.toISOString(),
+          gridPresent: source.adapter.gridPresent,
+          openOutageSince: exporter.outages.current?.startedAt,
+        })),
         queue: queue(),
       };
     },
     ui: {
       status: async () =>
         buildStatus({
-          source,
-          exporter,
+          stations: stations.list(),
           setup: setup.status(),
-          decoders: { ...packs.status(), active: activePack ?? null },
+          decoders: packs.status(),
           destinations: {
             dashboardUrl: destinations.dashboardUrl,
             dashboardSource: destinations.dashboardSource,
@@ -277,7 +220,6 @@ async function main(): Promise<void> {
           queue,
           session,
           dbConfigured: db !== undefined,
-          outages,
           sampleIntervalS: config.sampleIntervalS,
           startedAt,
           canLogin: supabaseUrl !== undefined && session !== undefined,
@@ -301,7 +243,7 @@ async function main(): Promise<void> {
               await pending.login.finishFromUrl(callbackUrl);
               pending = undefined;
               session.reload();
-              outages?.invalidate();
+              stations.invalidateOutages();
               log.info('login: new token saved, writing to Supabase again');
               // Check the new token now, so the page shows the result without waiting for the next flush.
               await session.getAccessToken().catch(() => undefined);
@@ -319,20 +261,21 @@ async function main(): Promise<void> {
             },
           }
         : {}),
-      reconnect: () => source?.reconnect('reconnect requested from the status page'),
+      reconnect: (id) => station(id).source.reconnect('reconnect requested from the status page'),
       saveCredentials: (body) => setup.save(body),
+      removeStation: (id) => setup.remove(id),
       forgetCredentials: () => setup.forget(),
       discovery: {
-        status: () => discovery.status(),
-        act: (action, body) => discovery.act(action, body),
+        status: async (id) => stations.get(id)?.discovery.status() ?? { available: false, reason: 'no device connected' },
+        act: (id, action, body) => station(id).discovery.act(action, body),
       },
     },
   });
   server.listen(config.port, config.listenHost, () => log.info(`exporter: status page ${config.uiUrl}/ (health: /healthz)`));
 
   flusher?.start();
-  if (envCreds) {
-    void startSource(envCreds);
+  if (fromEnv.length > 0) {
+    void setup.startFromEnv();
   } else {
     // Stored credentials: log in to Supabase, fetch the key, decrypt, connect. Retried while
     // locked (no login yet, network down), so a restart after a power cut recovers by itself.
@@ -343,7 +286,7 @@ async function main(): Promise<void> {
 
   cleanup = async () => {
     clearInterval(sampler);
-    await stopSource();
+    await stations.stopAll();
     await flusher?.stop();
     outbox.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));

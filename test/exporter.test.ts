@@ -1,3 +1,7 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 import { Delta3MaxPlus } from '../src/decode/delta3maxplus.js';
@@ -262,6 +266,59 @@ describe('Outbox', () => {
     expect(o.peek(10).map((q) => q.op.kind)).toEqual(['outage_start', 'telemetry', 'telemetry']);
     o.remove(o.peek(1).map((q) => q.id));
     expect(o.peek(10).map((q) => (q.op as { row: { ts: string } }).row.ts)).toEqual(['2', '3']);
+  });
+});
+
+describe('several stations in one outbox', () => {
+  const start = (sn: string): Op => ({ kind: 'outage_start', sn, started_at: 'a', soc_start_pct: 1 });
+
+  it('adds the station column to a file of an older version', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'outbox-')), 'buffer.sqlite');
+    const old = new DatabaseSync(path);
+    old.exec('create table outbox (id integer primary key autoincrement, kind text not null, body text not null, created_at text)');
+    old.prepare('insert into outbox (kind, body) values (?, ?)').run('outage_start', JSON.stringify(start('A')));
+    old.close();
+    for (let i = 0; i < 2; i++) {
+      const o = new Outbox(path);
+      expect(o.serials()).toEqual(['A']);
+      expect(o.peek(10, 'A')).toHaveLength(1);
+      expect(o.peek(10, 'B')).toEqual([]);
+      o.close();
+    }
+  });
+
+  it('writes one station while the database refuses the rows of another', async () => {
+    const outbox = new Outbox(':memory:');
+    outbox.push([start('BAD'), start('GOOD')]);
+    const sent: string[] = [];
+    const sink: Sink = {
+      send: async (batch) => {
+        if (batch.some((o) => o.sn === 'BAD')) throw new Error('refused');
+        sent.push(...batch.map((o) => o.sn));
+      },
+    };
+    const f = new Flusher(outbox, sink, quiet, { intervalMs: 1000 });
+    await expect(f.flush()).rejects.toThrow('refused');
+    expect(sent).toEqual(['GOOD']);
+    expect(outbox.serials()).toEqual(['BAD']);
+  });
+
+  it('keeps the open outage of each station apart, and takes over the one stored before', () => {
+    const outbox = new Outbox(':memory:');
+    const at = new Date('2026-11-21T00:00:00Z');
+    const lost: DeviceEvent = { type: 'grid', present: false, at, initial: false };
+    new OutageTracker('A', outbox).message(at, [lost], false, () => 80);
+    new OutageTracker('B', outbox).message(at, [], true, () => 80);
+    expect(new OutageTracker('A', outbox).current?.startedAt).toBe(at.toISOString());
+    expect(new OutageTracker('B', outbox).current).toBeUndefined();
+
+    const old = new Outbox(':memory:');
+    old.setState('open_outage', { startedAt: at.toISOString(), socStartPct: 80, energyOutWh: 0, lastWatts: null, lastAt: null });
+    old.setState('last_seen:A', { at: at.toISOString(), presentAt: null, socPct: 80, grid: false });
+    expect(new OutageTracker('B', old).current).toBeUndefined();
+    expect(new OutageTracker('A', old).current?.startedAt).toBe(at.toISOString());
+    expect(old.getState('open_outage')).toBeUndefined();
+    expect(new OutageTracker('A', old).current?.startedAt).toBe(at.toISOString());
   });
 });
 

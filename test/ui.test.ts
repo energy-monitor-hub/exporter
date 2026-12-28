@@ -157,7 +157,7 @@ describe('status page server', () => {
     expect(await (await fetch(`${base}/api/discovery`)).json()).toEqual({ available: false });
     const res = await fetch(`${base}/api/discovery/send`, { method: 'POST', headers: { 'x-exporter-ui': '1', 'content-type': 'application/json' }, body: '{"a":1}' });
     expect(res.status).toBe(200);
-    expect(ui.discovery.act).toHaveBeenCalledWith('send', { a: 1 });
+    expect(ui.discovery.act).toHaveBeenCalledWith(undefined, 'send', { a: 1 });
     expect((await fetch(`${base}/api/discovery/send`, { method: 'POST' })).status).toBe(403);
   });
 
